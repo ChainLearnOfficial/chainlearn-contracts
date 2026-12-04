@@ -1,4 +1,69 @@
+use chainlearn_shared::{PERSISTENT_TTL_EXTEND_TO, PERSISTENT_TTL_THRESHOLD};
 use soroban_sdk::{contracttype, Address, Env, IntoVal, Symbol, Val, Vec};
+
+/// Threshold (in ledgers) below which the contract instance TTL is extended,
+/// matching [`PERSISTENT_TTL_THRESHOLD`].
+pub const INSTANCE_TTL_THRESHOLD: u32 = PERSISTENT_TTL_THRESHOLD;
+
+/// Target TTL (in ledgers) the contract instance is extended to, matching
+/// [`PERSISTENT_TTL_EXTEND_TO`].
+pub const INSTANCE_TTL_EXTEND_TO: u32 = PERSISTENT_TTL_EXTEND_TO;
+
+/// Extend the contract instance TTL using [`INSTANCE_TTL_THRESHOLD`] and
+/// [`INSTANCE_TTL_EXTEND_TO`].
+#[inline]
+pub fn extend_instance_ttl(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
+}
+
+/// Extend a persistent storage entry's TTL using [`PERSISTENT_TTL_THRESHOLD`]
+/// and [`PERSISTENT_TTL_EXTEND_TO`].
+#[inline]
+pub fn extend_persistent_ttl<K>(env: &Env, key: &K)
+where
+    K: IntoVal<Env, Val>,
+{
+    env.storage()
+        .persistent()
+        .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+}
+
+/// Extend `key`'s persistent TTL if it currently exists in storage.
+#[inline]
+pub fn bump_key_if_exists<K>(env: &Env, key: &K) -> bool
+where
+    K: IntoVal<Env, Val>,
+{
+    if env.storage().persistent().has(key) {
+        extend_persistent_ttl(env, key);
+        true
+    } else {
+        false
+    }
+}
+
+/// Extend the contract instance TTL and every core singleton persistent key
+/// currently present in storage.
+pub fn extend_core_keys_ttl(env: &Env) {
+    extend_instance_ttl(env);
+    let keys = [
+        CredentialDataKey::Admin,
+        CredentialDataKey::ProgressTracker,
+        CredentialDataKey::CredentialCounter,
+        CredentialDataKey::Metadata,
+        CredentialDataKey::Paused,
+        CredentialDataKey::StorageSize,
+        CredentialDataKey::WasmHash,
+        CredentialDataKey::UpgradeVersion,
+        CredentialDataKey::PendingAdmin,
+        CredentialDataKey::AdminTransferDelay,
+    ];
+    for key in keys.iter() {
+        bump_key_if_exists(env, key);
+    }
+}
 
 /// Role-based access control roles, matching learn-token (#551).
 #[contracttype]
@@ -125,12 +190,14 @@ fn bump_storage_size(env: &Env, delta: i64) {
     env.storage()
         .persistent()
         .set(&CredentialDataKey::StorageSize, &next);
+    extend_persistent_ttl(env, &CredentialDataKey::StorageSize);
 }
 
 /// Write `value` to persistent storage at `key`, incrementing
-/// [`get_storage_size`] iff `key` did not already exist. Use this (instead
+/// [`get_storage_size`] iff `key` did not already exist and extending both
+/// the written entry's TTL and the contract instance TTL. Use this (instead
 /// of `env.storage().persistent().set` directly) for every persistent write
-/// so the counter stays accurate.
+/// so the counter and TTLs stay accurate.
 pub fn write_entry<K, V>(env: &Env, key: &K, value: &V)
 where
     K: IntoVal<Env, Val>,
@@ -138,6 +205,8 @@ where
 {
     let is_new = !env.storage().persistent().has(key);
     env.storage().persistent().set(key, value);
+    extend_persistent_ttl(env, key);
+    extend_instance_ttl(env);
     if is_new {
         bump_storage_size(env, 1);
     }
@@ -181,12 +250,7 @@ pub fn has_role(env: &Env, address: &Address, role: &AdminRole) -> bool {
             address: address.clone(),
             role: AdminRole::Admin,
         });
-        if env
-            .storage()
-            .persistent()
-            .get(&admin_key)
-            .unwrap_or(false)
-        {
+        if env.storage().persistent().get(&admin_key).unwrap_or(false) {
             return true;
         }
     }
