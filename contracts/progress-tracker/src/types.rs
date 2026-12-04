@@ -197,6 +197,7 @@ pub enum AdminRole {
     Admin,
     Minter,
     Pauser,
+    Grader,
 }
 
 /// Storage key for a role assignment (#551).
@@ -349,12 +350,7 @@ pub fn has_role(env: &Env, address: &Address, role: &AdminRole) -> bool {
             address: address.clone(),
             role: AdminRole::Admin,
         });
-        if env
-            .storage()
-            .persistent()
-            .get(&admin_key)
-            .unwrap_or(false)
-        {
+        if env.storage().persistent().get(&admin_key).unwrap_or(false) {
             return true;
         }
     }

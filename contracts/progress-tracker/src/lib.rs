@@ -622,7 +622,7 @@ impl ProgressTracker {
         score: u32,
     ) {
         Self::require_not_paused(&env);
-        learner.require_auth();
+        Self::require_admin_auth(&env);
 
         // Verify enrollment
         let mut progress: ProgressInfo = env
@@ -708,7 +708,7 @@ impl ProgressTracker {
         quiz_scores: Vec<(Symbol, u32)>,
     ) -> Vec<Symbol> {
         Self::require_not_paused(&env);
-        learner.require_auth();
+        Self::require_admin_auth(&env);
 
         let mut progress: ProgressInfo = env
             .storage()
@@ -889,7 +889,7 @@ impl ProgressTracker {
         new_score: u32,
     ) {
         Self::require_not_paused(&env);
-        learner.require_auth();
+        Self::require_admin_auth(&env);
         Self::retake_quiz_in_place(&env, &learner, &course_id, quiz_id, new_score);
     }
 
@@ -2153,6 +2153,26 @@ impl ProgressTracker {
         }
     }
 
+    /// Require authorization from the contract admin for score-recording
+    /// entrypoints that do not take an explicit grader `caller` argument.
+    fn require_admin_auth(env: &Env) {
+        let admin: Address = env
+            .storage()
+            .persistent()
+            .get(&ProgressTrackerDataKey::Admin)
+            .expect("not initialized");
+        admin.require_auth();
+    }
+
+    /// Require authorization from an address with the `AdminRole::Grader`
+    /// (or `AdminRole::Admin` / primary admin) role.
+    fn require_grader(env: &Env, caller: &Address) {
+        caller.require_auth();
+        if !types::has_role(env, caller, &types::AdminRole::Grader) {
+            panic_with_error!(env, ContractError::NotAuthorized);
+        }
+    }
+
     /// Complete a module for `learner`, authorized by `caller` (#222).
     ///
     /// Identical to [`Self::complete_module`] except that the authorizing
@@ -2286,7 +2306,7 @@ impl ProgressTracker {
         score: u32,
     ) {
         Self::require_not_paused(&env);
-        Self::require_learner_or_delegate(&env, &caller, &learner);
+        Self::require_grader(&env, &caller);
 
         let mut progress: ProgressInfo = env
             .storage()
@@ -2345,7 +2365,7 @@ impl ProgressTracker {
         quiz_scores: Vec<(Symbol, u32)>,
     ) -> Vec<Symbol> {
         Self::require_not_paused(&env);
-        Self::require_learner_or_delegate(&env, &caller, &learner);
+        Self::require_grader(&env, &caller);
 
         let mut progress: ProgressInfo = env
             .storage()
@@ -2410,7 +2430,7 @@ impl ProgressTracker {
         new_score: u32,
     ) {
         Self::require_not_paused(&env);
-        Self::require_learner_or_delegate(&env, &caller, &learner);
+        Self::require_grader(&env, &caller);
         Self::retake_quiz_in_place(&env, &learner, &course_id, quiz_id, new_score);
     }
 
@@ -4653,8 +4673,8 @@ mod tests {
         // retake call to actually exercise the post-unpause path.
         client.pause(&admin);
         client.unpause(&admin);
-        // Delegate path still works once the pause lifts, mirroring the
-        // direct path above.
+        // Authorized grader path works once the pause lifts.
+        client.grant_role(&admin, &delegate, &AdminRole::Grader);
         client.retake_quiz_for(&delegate, &learner, &course_id, &quiz_1, &90);
         assert_eq!(client.get_quiz_score(&learner, &course_id, &quiz_1), 90);
     }
@@ -5436,5 +5456,75 @@ mod tests {
         // sub_admin can now grant Pauser to another address
         client.grant_role(&sub_admin, &pauser, &AdminRole::Pauser);
         assert!(client.has_role(&pauser, &AdminRole::Pauser));
+    }
+
+    #[test]
+    fn test_unauthorized_caller_and_learner_cannot_self_attest_quiz_scores() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let stranger = Address::generate(&env);
+        let quiz_1 = Symbol::new(&env, "quiz_1");
+
+        let course_id = create_test_course(&env, &client);
+        client.enroll(&learner, &course_id);
+
+        // Learner cannot self-submit via submit_quiz_score_for
+        let res = client.try_submit_quiz_score_for(&learner, &learner, &course_id, &quiz_1, &100);
+        assert!(res.is_err());
+
+        // Stranger cannot submit via batch_submit_quiz_score_for
+        let mut batch = Vec::new(&env);
+        batch.push_back((quiz_1.clone(), 100));
+        let batch_res =
+            client.try_batch_submit_quiz_score_for(&stranger, &learner, &course_id, &batch);
+        assert!(batch_res.is_err());
+
+        // Authorized grader can submit and retake
+        let grader = Address::generate(&env);
+        client.grant_role(&admin, &grader, &AdminRole::Grader);
+        assert!(client.has_role(&grader, &AdminRole::Grader));
+
+        client.submit_quiz_score_for(&grader, &learner, &course_id, &quiz_1, &60);
+        assert_eq!(client.get_course_score(&learner, &course_id), 60);
+
+        // Learner still cannot retake their own quiz
+        let retake_res = client.try_retake_quiz_for(&learner, &learner, &course_id, &quiz_1, &100);
+        assert!(retake_res.is_err());
+
+        // Grader can record an improved retake score
+        client.retake_quiz_for(&grader, &learner, &course_id, &quiz_1, &90);
+        assert_eq!(client.get_course_score(&learner, &course_id), 90);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_submit_quiz_score_rejects_learner_only_auth() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        let learner = Address::generate(&env);
+        let quiz_1 = Symbol::new(&env, "quiz_1");
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        client.enroll(&learner, &course_id);
+
+        // Clear mock_all_auths and provide only learner's auth
+        env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: &learner,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: &contract_id,
+                fn_name: "submit_quiz_score",
+                args: (&learner, &course_id, &quiz_1, 100u32).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+
+        client.submit_quiz_score(&learner, &course_id, &quiz_1, &100);
     }
 }
