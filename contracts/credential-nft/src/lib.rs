@@ -884,6 +884,49 @@ impl CredentialNft {
             .get(&CredentialDataKey::UpgradeVersion)
             .unwrap_or(0)
     }
+
+    /// Permissionless keeper/caller helper to extend the contract instance TTL
+    /// and all core singleton persistent entries (`Admin`, `ProgressTracker`,
+    /// `CredentialCounter`, `Metadata`, `Paused`, `StorageSize`, `WasmHash`,
+    /// `UpgradeVersion`, `PendingAdmin`, `AdminTransferDelay`).
+    pub fn extend_contract_ttl(env: Env) {
+        metadata::extend_core_keys_ttl(&env);
+    }
+
+    /// Permissionless keeper/caller helper to extend the contract instance TTL,
+    /// core singleton keys, and all persistent storage entries associated with
+    /// `credential_id`.
+    pub fn bump_storage(env: Env, credential_id: u64) -> Result<(), ContractError> {
+        let cred: CredentialInfo = env
+            .storage()
+            .persistent()
+            .get(&CredentialDataKey::Credential(credential_id))
+            .ok_or(ContractError::NotFound)?;
+
+        metadata::extend_core_keys_ttl(&env);
+        metadata::bump_key_if_exists(&env, &CredentialDataKey::Credential(credential_id));
+        metadata::bump_key_if_exists(&env, &CredentialDataKey::Revoked(credential_id));
+        metadata::bump_key_if_exists(&env, &CredentialDataKey::RevocationReason(credential_id));
+        metadata::bump_key_if_exists(&env, &CredentialDataKey::Display(credential_id));
+        metadata::bump_key_if_exists(
+            &env,
+            &CredentialDataKey::LearnerCredentials(cred.learner.clone()),
+        );
+        metadata::bump_key_if_exists(
+            &env,
+            &CredentialDataKey::CourseCredential(cred.learner.clone(), cred.course_id.clone()),
+        );
+        metadata::bump_key_if_exists(
+            &env,
+            &CredentialDataKey::CourseCredentials(cred.course_id.clone()),
+        );
+        metadata::bump_key_if_exists(
+            &env,
+            &CredentialDataKey::CertificateURI(cred.learner, cred.course_id),
+        );
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -2916,5 +2959,151 @@ mod tests {
         assert!(client
             .try_revoke_role(&nobody, &AdminRole::Minter, &minter)
             .is_err());
+    }
+
+    // ── #733: Persistent & instance TTL extension ────────────────────────
+
+    #[test]
+    fn test_write_paths_extend_persistent_and_instance_ttls() {
+        use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
+
+        let env = Env::default();
+        let (admin, contract_id, tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let course_id = Symbol::new(&env, "rust_101");
+        let uri = Symbol::new(&env, "https_cert_1");
+        create_course(&env, &tracker_id, &course_id);
+        complete_course_with_score(&env, &tracker_id, &learner, &course_id, 85);
+
+        // Mint a credential (writes Credential, LearnerCredentials, CourseCredential,
+        // CourseCredentials, CertificateURI, CredentialCounter, StorageSize).
+        let cred_id = client.mint_credential(&admin, &learner, &course_id, &85, &uri);
+
+        // Also exercise role grant, display, and revoke writes.
+        let minter = Address::generate(&env);
+        client.grant_role(&admin, &AdminRole::Minter, &minter);
+        client.set_credential_display(
+            &cred_id,
+            &Some(Symbol::new(&env, "badge")),
+            &Some(Symbol::new(&env, "desc")),
+            &Some(Symbol::new(&env, "issuer")),
+        );
+        client.revoke_credential(&cred_id);
+
+        let expected_min_ttl = chainlearn_shared::PERSISTENT_TTL_EXTEND_TO - 1;
+        env.as_contract(&contract_id, || {
+            assert!(env.storage().instance().get_ttl() >= expected_min_ttl);
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&CredentialDataKey::Admin)
+                    >= expected_min_ttl
+            );
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&CredentialDataKey::StorageSize)
+                    >= expected_min_ttl
+            );
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&CredentialDataKey::Credential(cred_id))
+                    >= expected_min_ttl
+            );
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&CredentialDataKey::Revoked(cred_id))
+                    >= expected_min_ttl
+            );
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&CredentialDataKey::Display(cred_id))
+                    >= expected_min_ttl
+            );
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&CredentialDataKey::LearnerCredentials(learner.clone()))
+                    >= expected_min_ttl
+            );
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&CredentialDataKey::CourseCredentials(course_id.clone()))
+                    >= expected_min_ttl
+            );
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&CredentialDataKey::Role(metadata::RoleKey {
+                        address: minter.clone(),
+                        role: AdminRole::Minter,
+                    }))
+                    >= expected_min_ttl
+            );
+        });
+    }
+
+    #[test]
+    fn test_credentials_survive_beyond_default_ttl_and_keeper_bumps_work() {
+        use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
+
+        let env = Env::default();
+        let (admin, contract_id, tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let course_id = Symbol::new(&env, "soroban_201");
+        create_course(&env, &tracker_id, &course_id);
+        complete_course_with_score(&env, &tracker_id, &learner, &course_id, 90);
+        let cred_id = client.mint_credential(
+            &admin,
+            &learner,
+            &course_id,
+            &90,
+            &Symbol::new(&env, "https_cert_2"),
+        );
+
+        // Advance ledger well past Soroban's default minimum persistent TTL (~17,280 ledgers)
+        // and past the refresh threshold so entries drop below PERSISTENT_TTL_THRESHOLD.
+        let advance_ledgers = 1_100_000u32;
+        env.ledger().with_mut(|li| {
+            li.sequence_number += advance_ledgers;
+        });
+
+        // Credential remains readable and valid beyond default TTL.
+        assert!(client.is_credential_valid(&cred_id));
+        assert_eq!(client.verify_credential(&cred_id).learner, learner);
+
+        // Keeper bumps contract instance + core keys + credential keys back up.
+        client.extend_contract_ttl();
+        client.bump_storage(&cred_id);
+
+        let expected_min_ttl = chainlearn_shared::PERSISTENT_TTL_EXTEND_TO - 1;
+        env.as_contract(&contract_id, || {
+            assert!(env.storage().instance().get_ttl() >= expected_min_ttl);
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&CredentialDataKey::Admin)
+                    >= expected_min_ttl
+            );
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&CredentialDataKey::Credential(cred_id))
+                    >= expected_min_ttl
+            );
+        });
+
+        // Non-existent credential ID returns NotFound.
+        assert!(client.try_bump_storage(&999_999).is_err());
     }
 }
