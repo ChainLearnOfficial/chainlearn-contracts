@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Emergency pause controls (`pause`, `unpause`, and `learn-token` `is_paused`) across contracts
+- Contract upgradeability (`upgrade`, `upgrade_multisig`, `wasm_hash`, `upgrade_version`) with admin/multi-sig authorization
+- Role-based access control (`grant_role`, `revoke_role`, `has_role`) and multi-sig admin operations (`add_admin`, `remove_admin`, `get_admins`, `execute_multisig_op`)
+- Delayed two-step admin transfer lifecycle (`transfer_admin`, `accept_admin`, `cancel_admin_transfer`, `pending_admin`, `set_admin_transfer_delay`)
+- On-chain governance for `learn-token` (`create_proposal`, `vote`, `execute_proposal`, `get_proposal`, `proposal_count`)
+- Token vesting schedules (`create_vesting`, `claim_vested`, `get_vesting_schedule`, `get_vesting_claimed`)
+- Gasless approvals (`permit`, `permit_nonce`), transfer restrictions and allowlisting (`set_transfer_restriction`, `propose_transfer_restriction`, `add_to_whitelist`, `remove_from_whitelist`), and ledger balance snapshots (`snapshot`, `balance_at`, `prune_snapshots`)
+- Progress delegation (`delegate_progress`, `revoke_delegation`, `delegated_to`, `complete_module_for`, `submit_quiz_score_for`) and learner analytics/achievements (`get_achievements`, `get_learner_stats`, `export_progress`)
+- Multi-layer malware and secret-scanning CI workflow (`.github/workflows/malware-protection.yml`, `.gitleaks.toml`, `scripts/malware_scan.py`)
 - `.github/PULL_REQUEST_TEMPLATE.md` mirroring the `CONTRIBUTING.md` pull request
   requirements (summary, changes, testing, breaking changes, security checklist) (#565)
 - Gas benchmark regression check in CI: `scripts/estimate-gas.sh` now compares
