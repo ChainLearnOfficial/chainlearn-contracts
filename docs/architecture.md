@@ -102,41 +102,99 @@ sequenceDiagram
 
 ## Storage Layout
 
-### progress-tracker Storage
+### progress-tracker Storage (`ProgressTrackerDataKey`)
 
-| Key Pattern | Type | Description |
-|-------------|------|-------------|
+Source: `contracts/progress-tracker/src/types.rs`
+
+| Key Pattern | Value Type | Description |
+|-------------|------------|-------------|
 | `Admin` | `Address` | Contract administrator |
-| `Course(course_id)` | `Course` | Course configuration |
-| `Progress(learner, course_id)` | `ProgressInfo` | Learner progress aggregates |
-| `ModuleCompleted(learner, course_id, module_id)` | `bool` | Module completion flag |
-| `QuizResult(learner, course_id, quiz_id)` | `QuizResult` | Individual quiz scores |
-| `LearnerCourses(learner)` | `Vec<Symbol>` | Index of enrolled courses |
+| `Course(Symbol)` | `Course` | Course configuration |
+| `Progress(Address, Symbol)` | `ProgressInfo` | Learner progress aggregates |
+| `ModuleCompleted(Address, Symbol, Symbol)` | `bool` | Module completion flag |
+| `QuizResult(Address, Symbol, Symbol)` | `QuizResult` | Individual quiz score record |
+| `Metadata` | `ContractMetadata` | On-chain contract name and version set on `initialize()` |
+| `Paused` | `bool` | Emergency pause state |
+| `LearnerCourses(Address)` | `Vec<Symbol>` | Enrolled course IDs in enrollment order |
+| `Version` | `u32` | On-chain upgrade version counter (starts at `0`) |
+| `DelegatedTo(Address)` | `Address` | Address a learner delegated progress-tracking to |
+| `StorageSize` | `u32` | Running count of persistent storage entries written |
+| `Achievements(Address)` | `Vec<Achievement>` | Achievements earned by a learner |
+| `AchievementEarned(Address, AchievementType)` | `bool` | Deduplication flag for earned achievement types |
+| `WasmHash` | `BytesN<32>` | WASM hash installed via `upgrade()` |
+| `PendingAdmin` | `PendingAdminTransfer` | In-flight delayed admin transfer awaiting delay |
+| `AdminTransferDelay` | `u64` | Configurable admin-transfer delay in seconds |
+| `TagIndex(Symbol)` | `Vec<Symbol>` | Reverse index mapping a tag to course IDs |
+| `Role(RoleKey)` | `bool` | Role assignment flag per address and `AdminRole` |
 
-### learn-token Storage
+### learn-token Storage (`TokenDataKey`)
 
-| Key Pattern | Type | Description |
-|-------------|------|-------------|
+Source: `contracts/learn-token/src/storage.rs`
+
+| Key Pattern | Value Type | Description |
+|-------------|------------|-------------|
 | `Admin` | `Address` | Contract administrator |
-| `Name`, `Symbol`, `Decimal` | `String`, `u32` | Token metadata |
-| `TotalSupply` | `i128` | Current token supply |
-| `MaxSupply` | `i128` | Maximum supply cap |
-| `Balance(address)` | `i128` | Token balance |
-| `Allowance(owner, spender)` | `AllowanceData` | Spending allowance |
-| `RewardClaimed(learner, course_id, quiz_id)` | `bool` | Double-claim prevention |
-| `SnapshotBalance(address, ledger_height)` | `i128` | Balance snapshot for governance voting |
-| `ProgressTracker` | `Address` | Progress tracker address |
+| `Name` | `String` | Token display name |
+| `Symbol` | `String` | Token ticker symbol |
+| `Decimal` | `u32` | Token decimal precision |
+| `Balance(Address)` | `i128` | Account token balance |
+| `Allowance(AllowanceKey)` | `AllowanceData` | Owner-to-spender allowance and expiration ledger |
+| `TotalSupply` | `i128` | Current circulating token supply |
+| `RewardClaimed(RewardKey)` | `bool` | Double-claim prevention per learner/course/quiz |
+| `ProgressTracker` | `Address` | Authorized progress-tracker contract address |
+| `MaxSupply` | `i128` | Maximum mintable token supply cap |
+| `Metadata` | `ContractMetadata` | On-chain contract name and version set on `initialize()` |
+| `TransferRestriction` | `TransferRestriction` | Active transfer restriction mode |
+| `PendingTransferRestriction` | `PendingTransferRestriction` | Staged whitelist-only restriction awaiting safety delay |
+| `Whitelist(Address)` | `bool` | Address whitelist status for `WhitelistOnly` mode |
+| `Snapshot(u32)` | `Map<Address, i128>` | Balance snapshot recorded at a ledger height |
+| `SnapshotBalance(SnapshotBalanceKey)` | `i128` | Per-address balance at a snapshot ledger height |
+| `SnapshotLedgers` | `Vec<u32>` | Distinct ledger heights with recorded snapshots |
+| `SnapshotAddresses(u32)` | `Vec<Address>` | Addresses snapshotted at a specific ledger height |
+| `AllowanceSpenders(Address)` | `Vec<Address>` | Registry of spenders approved by an owner for sweeping |
+| `WasmHash` | `BytesN<32>` | WASM hash installed via `upgrade()` / `upgrade_multisig()` |
+| `UpgradeVersion` | `u32` | Number of contract upgrades performed (starts at `0`) |
+| `LastTransfer(Address)` | `u32` | Ledger sequence of most recent transfer for cooldowns |
+| `Role(RoleKey)` | `bool` | Role assignment flag per address and `AdminRole` |
+| `TotalMintedTo(Address)` | `i128` | Cumulative token amount ever minted to an address |
+| `ClaimHistory(Address)` | `Vec<ClaimRecord>` | Append-only history of a learner's reward claims |
+| `Paused` | `bool` | Emergency pause state |
+| `VestingSchedule(Address)` | `VestingSchedule` | Token vesting schedule for a beneficiary |
+| `VestingClaimed(Address)` | `i128` | Cumulative amount already claimed from a vesting schedule |
+| `Proposal(u64)` | `Proposal` | Governance proposal keyed by proposal ID |
+| `ProposalCounter` | `u64` | Monotonic governance proposal counter |
+| `Vote(ProposalVoteKey)` | `u32` | Per-voter recorded choice for a proposal |
+| `PermitNonce(Address)` | `u64` | Per-address permit nonce for replay protection |
+| `StorageEntryCount` | `u32` | Count of persistent storage entries created |
+| `Admins` | `Vec<AdminEntry>` | List of registered admins and assigned roles |
+| `PendingAdmin` | `PendingAdminTransfer` | In-flight delayed admin transfer awaiting delay |
+| `AdminTransferDelay` | `u64` | Configurable admin-transfer delay in seconds |
 
-### credential-nft Storage
+### credential-nft Storage (`CredentialDataKey`)
 
-| Key Pattern | Type | Description |
-|-------------|------|-------------|
+Source: `contracts/credential-nft/src/metadata.rs`
+
+| Key Pattern | Value Type | Description |
+|-------------|------------|-------------|
 | `Admin` | `Address` | Contract administrator |
-| `ProgressTracker` | `Address` | Progress tracker address |
-| `Credential(id)` | `CredentialInfo` | Credential data |
-| `LearnerCredentials(learner)` | `Vec<u64>` | Learner's credential IDs |
-| `CourseCredentials(course_id)` | `Vec<u64>` | Course's credential IDs |
-| `CredentialCounter` | `u64` | Total credentials minted |
+| `ProgressTracker` | `Address` | Authorized progress-tracker contract address |
+| `CredentialCounter` | `u64` | Total credentials minted (next ID counter) |
+| `Credential(u64)` | `CredentialInfo` | Full soulbound credential record |
+| `LearnerCredentials(Address)` | `Vec<u64>` | Credential IDs owned by a learner |
+| `CourseCredential(Address, Symbol)` | `u64` | Deduplication index mapping `(learner, course_id)` to credential ID |
+| `CourseCredentials(Symbol)` | `Vec<u64>` | Credential IDs issued for a course |
+| `Revoked(u64)` | `bool` | Fast single-bool revocation mirror for `is_credential_valid()` |
+| `Metadata` | `ContractMetadata` | On-chain contract name and version set on `initialize()` |
+| `RevocationReason(u64)` | `String` | Recorded reason for a credential's revocation |
+| `Display(u64)` | `CredentialDisplay` | Display properties for a credential |
+| `CertificateURI(Address, Symbol)` | `String` | Generated certificate URI for a learner and course |
+| `Paused` | `bool` | Emergency pause state |
+| `StorageSize` | `u32` | Running count of persistent storage entries written |
+| `WasmHash` | `BytesN<32>` | WASM hash installed via `upgrade()` |
+| `UpgradeVersion` | `u32` | Number of contract upgrades performed (starts at `0`) |
+| `PendingAdmin` | `PendingAdminTransfer` | In-flight delayed admin transfer awaiting delay |
+| `AdminTransferDelay` | `u64` | Configurable admin-transfer delay in seconds |
+| `Role(RoleKey)` | `bool` | Role assignment flag per address and `AdminRole` |
 
 ## Shared Package
 
