@@ -9,8 +9,10 @@ jobs:
   deploy:
     name: Deploy to Soroban
     runs-on: ubuntu-latest
+    environment: testnet
     env:
       NETWORK: testnet
+      SOROBAN_CLI_VERSION: 21.0.0
     steps:
       - name: Checkout Repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -21,7 +23,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Install Soroban CLI
-        run: cargo install --locked soroban-cli
+        run: cargo install --locked soroban-cli --version "${SOROBAN_CLI_VERSION}"
 
       - name: Run Tests
         run: cargo test --workspace
