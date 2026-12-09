@@ -141,22 +141,32 @@ if [ -f "$PARTIAL_STATE_FILE" ] && [ "$RESUME" = false ]; then
     exit 1
 fi
 
-# Build all contracts first so bytecode sizes are known for estimation and deployment
-echo "[1/4] Building contracts..."
-cargo build --release --target wasm32-unknown-unknown --workspace
-
-# Shrink WASM before upload: install fees and code rent scale with size (#344).
-# Set STRIP_SPEC_DOCS=1 to also strip doc comments from the embedded spec.
-"$(dirname "$0")/optimize-wasm.sh"
-echo "  Build complete."
-echo ""
-
-# ── Deployment Cost Estimation (#602) ─────────────────────────────────────────
-
 WASM_DIR="target/wasm32-unknown-unknown/release"
 LEARN_TOKEN_WASM="$WASM_DIR/learn_token.optimized.wasm"
 CREDENTIAL_NFT_WASM="$WASM_DIR/credential_nft.optimized.wasm"
 PROGRESS_TRACKER_WASM="$WASM_DIR/progress_tracker.optimized.wasm"
+
+# When --estimate-only is passed, skip the full release build and WASM optimization (#800).
+# Existing optimized WASM files are used if present; otherwise zero-byte baseline estimates are shown.
+if [ "$ESTIMATE_ONLY" = true ]; then
+    echo "[1/4] Skipping release build and WASM optimization (--estimate-only)."
+    if [ ! -f "$LEARN_TOKEN_WASM" ] || [ ! -f "$CREDENTIAL_NFT_WASM" ] || [ ! -f "$PROGRESS_TRACKER_WASM" ]; then
+        echo "  Note: one or more optimized WASM artifacts are not built yet; size-based upload fees reflect existing files only."
+    fi
+    echo ""
+else
+    # Build all contracts first so bytecode sizes are known for estimation and deployment
+    echo "[1/4] Building contracts..."
+    cargo build --release --target wasm32-unknown-unknown --workspace
+
+    # Shrink WASM before upload: install fees and code rent scale with size (#344).
+    # Set STRIP_SPEC_DOCS=1 to also strip doc comments from the embedded spec.
+    "$(dirname "$0")/optimize-wasm.sh"
+    echo "  Build complete."
+    echo ""
+fi
+
+# ── Deployment Cost Estimation (#602) ─────────────────────────────────────────
 
 calc_file_size() {
     local file="$1"
