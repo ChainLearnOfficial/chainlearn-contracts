@@ -181,3 +181,57 @@ rerun the command. The script also requires Soroban CLI and a prior deployment.
 
 Use the private reporting route described in the [security guide](security.md),
 not a public issue or pull request.
+
+## `cargo-deny` and `cargo-audit` Troubleshooting
+
+CI runs both `cargo audit` and `cargo deny check all` (configured in [`deny.toml`](../deny.toml)) on every pull request. Run them locally before pushing:
+
+```bash
+cargo audit
+cargo deny check all
+```
+
+### License Check Failures (`licenses`)
+
+`deny.toml` enforces an explicit SPDX allowlist (`MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unicode-3.0`, `Unicode-DFS-2016`, `Zlib`, `CC0-1.0`, `MPL-2.0`) with `confidence-threshold = 0.8`.
+
+- **Symptom:** `error[rejected]: failed to satisfy license requirements` for a newly added or transitive crate.
+- **Fix:**
+  1. Inspect the crate's license with `cargo deny list` or by checking its `Cargo.toml` / `LICENSE` file.
+  2. Prefer replacing the dependency with an alternative under an already-allowed permissive license.
+  3. If the license is genuinely compatible (e.g. a dual-licensed crate or standard permissive SPDX identifier), document the rationale in your PR and add the SPDX identifier to `[licenses].allow` in `deny.toml` after maintainer review.
+
+### Advisory Check Failures (`advisories` / `cargo-audit`)
+
+`deny.toml` sets `yanked = "deny"` and fails on unignored RustSec advisories.
+
+- **Symptom:** `error[vulnerability]` or `error[unmaintained]` referencing a `RUSTSEC-YYYY-NNNN` ID.
+- **Fix:**
+  1. Update the affected crate first (`cargo update -p <crate>` or bump the version in `Cargo.toml`) and re-run `cargo test --workspace`.
+  2. Trace why a transitive crate is pulled in using `cargo tree -i <crate>`.
+  3. Only if **no safe upstream version exists** and the advisory does not impact on-chain WASM execution (for example, `RUSTSEC-2024-0436` for `paste` pulled in transitively via `soroban-wasmi`), add a scoped ignore entry to `deny.toml` (see below).
+
+### Duplicate Dependency Warnings (`bans`)
+
+`deny.toml` sets `multiple-versions = "warn"` and `wildcards = "deny"`.
+
+- **Symptom:** Warnings about multiple versions of the same crate in `Cargo.lock`, or an error for wildcard (`*`) version specifiers.
+- **Fix:**
+  - Replace any wildcard dependency versions with explicit semver constraints.
+  - Consolidate duplicate versions across workspace crates by aligning versions in the root `[workspace.dependencies]` table of `Cargo.toml` and running `cargo update`.
+  - Use `cargo tree -d` to inspect which workspace members introduce duplicate versions.
+
+### Adding New Ignores to `deny.toml`
+
+Never silence a failure without documenting **why** it is safe and **when** the ignore can be removed:
+
+1. Add the `RUSTSEC-...` ID under `[advisories].ignore` in `deny.toml` with an inline comment explaining the dependency chain (`cargo tree -i`) and why no upgrade exists:
+   ```toml
+   [advisories]
+   ignore = [
+       # <crate> is pulled transitively via <parent>; no upstream fix available yet.
+       "RUSTSEC-YYYY-NNNN",
+   ]
+   ```
+2. Re-run `cargo deny check all` locally to confirm the remaining checks pass.
+3. Call out the new ignore explicitly in the pull request description for security review.
