@@ -93,13 +93,26 @@ echo ""
 read_contract_value() {
     local contract_id="$1"
     local function_name="$2"
-    soroban contract invoke \
+    local err_file out rc=0
+    err_file=$(mktemp)
+    if out=$(soroban contract invoke \
         --id "$contract_id" \
         --source "$STELLAR_SECRET_KEY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
-        "$function_name" 2>/dev/null | tr -d '"'
+        "$function_name" 2>"$err_file"); then
+        rm -f "$err_file"
+        printf '%s' "$out" | tr -d '"'
+        return 0
+    else
+        rc=$?
+        local err_msg
+        err_msg=$(cat "$err_file")
+        rm -f "$err_file"
+        echo "Error: soroban invoke '$function_name' on $contract_id failed (exit $rc): ${err_msg:-<no stderr>}" >&2
+        return "$rc"
+    fi
 }
 
 transfer_and_verify() {
@@ -120,7 +133,7 @@ transfer_and_verify() {
 
     if [ "$label" = "learn-token" ]; then
         # learn-token uses a two-step admin transfer, so we check pending_admin
-        stored_admin=$(read_contract_value "$contract_id" "pending_admin")
+        stored_admin=$(read_contract_value "$contract_id" "pending_admin") || stored_admin=""
         if [[ "$stored_admin" != *"$NEW_ADMIN"* ]]; then
             echo "Error: Failed to initiate admin transfer for $label."
             echo "  expected pending: $NEW_ADMIN"
@@ -129,7 +142,7 @@ transfer_and_verify() {
         fi
         echo "  verified: $label admin transfer initiated to $NEW_ADMIN"
     else
-        stored_admin=$(read_contract_value "$contract_id" "admin")
+        stored_admin=$(read_contract_value "$contract_id" "admin") || stored_admin=""
 
         if [ "$stored_admin" != "$NEW_ADMIN" ]; then
             echo "Error: Failed to transfer admin for $label."
