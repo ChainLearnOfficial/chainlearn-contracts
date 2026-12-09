@@ -163,3 +163,44 @@ Use the exact contract IDs and artifact hashes returned by the deployment
 commands. Keep the file name aligned with the network: for example,
 deployments-testnet.json and deployments-mainnet.json. Never commit secret
 keys, signing material, or full transaction envelopes to the deployment file.
+## Mainnet Safety Considerations
+
+Mainnet deployments are immutable and involve real XLM fees and live user credentials/tokens. Unlike testnet, mistakes cannot be reset without a coordinated contract upgrade or migration.
+
+### Pre-Deployment Checklist
+
+- [ ] All CI checks pass on the exact release commit (`cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `cargo audit`, `cargo deny check all`).
+- [ ] Release WASM binaries are built deterministically (`cargo build --release --target wasm32-unknown-unknown --workspace`) and optimized via `./scripts/optimize-wasm.sh`.
+- [ ] Every contract WASM hash has been deployed and smoke-tested end-to-end on Stellar testnet (`deployments-testnet.json`), including cross-contract calls (`learn-token`, `credential-nft`, `progress-tracker`).
+- [ ] Gas benchmarks (`./scripts/estimate-gas.sh`) and WASM sizes (`./scripts/measure-size.sh`) are within protocol limits.
+- [ ] Admin address, initial token parameters, and authorized minter/grader roles are double-checked against the production configuration.
+- [ ] Security audit findings (`docs/security.md`, `docs/overflow-protection-audit.md`, `docs/reentrancy-protection-audit.md`) are resolved or formally accepted.
+
+### Cost Estimation Guidance
+
+Before broadcasting mainnet transactions, estimate and budget XLM for:
+
+1. **Base inclusion fees & resource fees:** Simulate each `upload` and `deploy`/`initialize` transaction against mainnet RPC (`--simulate-only`) to inspect exact CPU instructions, read/write ledger bytes, and minimum resource fees.
+2. **State archival & TTL rent:** Persistent storage entries (balances, credentials, progress records) and contract WASM/instance entries incur Soroban rent. Fund the deployer/operator account with a safety buffer (at least 2–3x the simulated fee sum) to cover initial TTL extensions and fee spikes.
+3. **Post-deployment verification calls:** Reserve additional XLM for read-only sanity checks and initial role-wiring transactions (`initialize`, minter/grader grants).
+
+### Rollback Planning
+
+Because Soroban contract IDs and ledger history cannot be reverted:
+
+1. **Record prior WASM hashes:** Always retain previous `wasm_hash` entries in `deployments-mainnet.json` so a known-good binary can be re-targeted immediately.
+2. **Contract upgrades:** Follow [docs/upgrade-guide.md](upgrade-guide.md) to revert an upgrade by invoking the contract's upgrade entrypoint with the previously verified `wasm_hash` (only if storage layout remains backward-compatible).
+3. **Emergency pause:** If an anomaly is detected post-deploy, trigger contract pause/freeze controls immediately before investigating or scheduling a patch upgrade.
+4. **Incident runbook:** Keep the monitoring script (`./scripts/monitor.sh`) running immediately after deployment to detect abnormal failures or unexpected state transitions.
+
+### Communication & Coordination Plan
+
+- **Pre-deploy announcement:** Notify maintainers, frontend/indexer operators, and stakeholders at least 24 hours before a mainnet deploy or upgrade window with the target commit SHA, expected contract IDs/WASM hashes, and maintenance window.
+- **Live deployment log:** Record transaction hashes, contract IDs, and timestamps in a shared incident/release channel as each step completes.
+- **Post-deploy confirmation:** Publish updated `deployments-mainnet.json` (no secret keys) via pull request and announce completion once `./scripts/monitor.sh` reports healthy status across all three contracts.
+
+### Multi-Operator Deployment Guidance
+
+- **Separation of duties:** Use a dedicated deployer keypair for uploading WASM and deploying instances, then transfer or initialize `admin` directly to a **hardware-backed multisig** account (e.g. 2-of-3 or 3-of-5 Stellar multisig signers).
+- **Never share raw secret keys:** Sign mainnet transactions via hardware wallets or multisig transaction-envelope review; verify the exact `wasm_hash` and contract arguments before co-signing.
+- **Two-person verification:** Have a second operator independently reproduce the WASM build hash (`sha256sum`) and verify the simulated transaction XDR prior to final submission.
