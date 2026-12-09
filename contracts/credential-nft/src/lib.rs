@@ -79,8 +79,10 @@ impl CredentialNft {
             &CredentialDataKey::Metadata,
             &ContractMetadata::new(&env, "credential-nft"),
         );
-        // Grant Admin role to the initial admin (#551).
+        // Grant Admin role to the initial admin (#551) and emit lifecycle events (#746).
         metadata::grant_role(&env, &admin, &AdminRole::Admin);
+        events::role_granted(&env, &admin, &AdminRole::Admin);
+        events::contract_initialized(&env, &admin, &progress_tracker, env.ledger().timestamp());
         Ok(())
     }
 
@@ -715,7 +717,13 @@ impl CredentialNft {
             return Err(ContractError::AlreadyInitialized); // below minimum delay
         }
 
+        let old_delay: u64 = env
+            .storage()
+            .persistent()
+            .get(&CredentialDataKey::AdminTransferDelay)
+            .unwrap_or(metadata::DEFAULT_ADMIN_TRANSFER_DELAY_SECONDS);
         write_entry(&env, &CredentialDataKey::AdminTransferDelay, &delay_seconds);
+        events::admin_transfer_delay_set(&env, &admin, old_delay, delay_seconds);
         Ok(())
     }
 
@@ -2916,5 +2924,87 @@ mod tests {
         assert!(client
             .try_revoke_role(&nobody, &AdminRole::Minter, &minter)
             .is_err());
+    }
+
+    #[test]
+    fn test_initialize_emits_contract_initialized_and_role_granted_events() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, CredentialNft);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let tracker = Address::generate(&env);
+        let now = env.ledger().timestamp();
+
+        client.initialize(&admin, &tracker);
+
+        let all = env.events().all();
+        assert_eq!(all.len(), 2);
+        assert_eq!(
+            vec![&env, all.get(0).unwrap()],
+            vec![
+                &env,
+                (
+                    contract_id.clone(),
+                    (Symbol::new(&env, "role_granted"), admin.clone()).into_val(&env),
+                    (Symbol::new(&env, "Admin"),).into_val(&env),
+                )
+            ]
+        );
+        assert_eq!(
+            vec![&env, all.get(1).unwrap()],
+            vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "contract_initialized"), admin.clone()).into_val(&env),
+                    (admin, tracker, now).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_set_admin_transfer_delay_emits_event_from_default_and_updates() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, CredentialNft);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let tracker = Address::generate(&env);
+        client.initialize(&admin, &tracker);
+        env.mock_all_auths();
+
+        // First update: old_delay should be DEFAULT_ADMIN_TRANSFER_DELAY_SECONDS (172_800).
+        let first_new: u64 = 7_200;
+        client.set_admin_transfer_delay(&first_new);
+        let all = env.events().all();
+        let last = all.last().expect("no admin_transfer_delay_set event emitted");
+        assert_eq!(
+            vec![&env, last],
+            vec![
+                &env,
+                (
+                    contract_id.clone(),
+                    (Symbol::new(&env, "admin_transfer_delay_set"), admin.clone()).into_val(&env),
+                    (metadata::DEFAULT_ADMIN_TRANSFER_DELAY_SECONDS, first_new).into_val(&env),
+                )
+            ]
+        );
+
+        // Second update: old_delay should be the previous custom delay (7_200).
+        let second_new: u64 = 3_600;
+        client.set_admin_transfer_delay(&second_new);
+        let all2 = env.events().all();
+        let last2 = all2.last().expect("no second admin_transfer_delay_set event emitted");
+        assert_eq!(
+            vec![&env, last2],
+            vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "admin_transfer_delay_set"), admin).into_val(&env),
+                    (first_new, second_new).into_val(&env),
+                )
+            ]
+        );
     }
 }
