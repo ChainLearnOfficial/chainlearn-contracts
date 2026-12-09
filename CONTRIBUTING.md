@@ -114,7 +114,7 @@ Use `./scripts/estimate-gas.sh` when a change may affect execution cost, and
 5. Open a pull request against `main` with a concise title and a description
    that includes:
    - what changed and why;
-   - affected contracts, public APIs, storage, events, and deployment behavior;
+   - affected contracts, public APIs, storage (updating the storage tables in `docs/architecture.md` whenever any `*DataKey` enum changes), events, and deployment behavior;
    - tests and checks run;
    - security considerations and any gas or WASM-size impact;
    - linked issue(s); and
