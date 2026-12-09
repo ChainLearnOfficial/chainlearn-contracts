@@ -91,13 +91,26 @@ echo ""
 read_contract_value() {
     local contract_id="$1"
     local function_name="$2"
-    soroban contract invoke \
+    local err_file out rc=0
+    err_file=$(mktemp)
+    if out=$(soroban contract invoke \
         --id "$contract_id" \
         --source "$STELLAR_SECRET_KEY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
-        "$function_name" 2>/dev/null | tr -d '"'
+        "$function_name" 2>"$err_file"); then
+        rm -f "$err_file"
+        printf '%s' "$out" | tr -d '"'
+        return 0
+    else
+        rc=$?
+        local err_msg
+        err_msg=$(cat "$err_file")
+        rm -f "$err_file"
+        echo "Error: soroban invoke '$function_name' on $contract_id failed (exit $rc): ${err_msg:-<no stderr>}" >&2
+        return "$rc"
+    fi
 }
 
 # Confirm a contract stored the progress-tracker address it was initialized
@@ -107,7 +120,7 @@ assert_progress_tracker_wired() {
     local label="$1"
     local contract_id="$2"
     local stored
-    stored=$(read_contract_value "$contract_id" "progress_tracker")
+    stored=$(read_contract_value "$contract_id" "progress_tracker") || stored=""
 
     if [ "$stored" != "$PROGRESS_TRACKER_ID" ]; then
         echo "Error: $label is not wired to the progress-tracker."
@@ -136,7 +149,7 @@ echo "  progress-tracker initialized with admin: $ADMIN_ADDRESS"
 
 # The two dependent contracts are only wired up once the tracker answers, so a
 # failed tracker initialization stops the run instead of cascading.
-TRACKER_ADMIN=$(read_contract_value "$PROGRESS_TRACKER_ID" "admin")
+TRACKER_ADMIN=$(read_contract_value "$PROGRESS_TRACKER_ID" "admin") || TRACKER_ADMIN=""
 if [ "$TRACKER_ADMIN" != "$ADMIN_ADDRESS" ]; then
     echo "Error: progress-tracker did not initialize."
     echo "  expected admin: $ADMIN_ADDRESS"

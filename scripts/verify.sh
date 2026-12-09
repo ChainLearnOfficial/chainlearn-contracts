@@ -80,15 +80,25 @@ verify_contract() {
 
     echo "Verifying $label ($contract_id)..."
 
-    # Fetch deployed WASM
-    soroban contract fetch \
+    # Fetch deployed WASM without letting set -e silently abort before reporting
+    local fetch_output
+    if ! fetch_output=$(soroban contract fetch \
         --id "$contract_id" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
-        --out-file "$fetched_wasm" > /dev/null 2>&1
+        --out-file "$fetched_wasm" 2>&1); then
+        echo "Error: Failed to fetch WASM for $label ($contract_id)." >&2
+        if [ -n "$fetch_output" ]; then
+            echo "  soroban contract fetch: $fetch_output" >&2
+        fi
+        rm -f "$fetched_wasm"
+        MISMATCH_FOUND=1
+        return
+    fi
 
-    if [ ! -f "$fetched_wasm" ]; then
-        echo "Error: Failed to fetch WASM for $label."
+    if [ ! -s "$fetched_wasm" ]; then
+        echo "Error: Failed to fetch WASM for $label ($contract_id): output file missing or empty." >&2
+        rm -f "$fetched_wasm"
         MISMATCH_FOUND=1
         return
     fi
