@@ -163,3 +163,7 @@ Use the exact contract IDs and artifact hashes returned by the deployment
 commands. Keep the file name aligned with the network: for example,
 deployments-testnet.json and deployments-mainnet.json. Never commit secret
 keys, signing material, or full transaction envelopes to the deployment file.
+
+## CI/CD Environment Protection
+
+The `.github/workflows/deploy.yml` workflow pins `soroban-cli` to version `21.0.0` (matching `CONTRIBUTING.md` and `docs/upgrade-guide.md`) and targets the GitHub Actions `testnet` environment. Configure required reviewers and scoped deployment secrets (`SOROBAN_RPC_URL`, `SOROBAN_NETWORK_PASSPHRASE`, `STELLAR_SECRET_KEY`) on the `testnet` environment in repository settings before cutting a release tag.
