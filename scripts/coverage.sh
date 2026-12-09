@@ -15,7 +15,6 @@ cargo tarpaulin \
   --out Lcov \
   --exclude-files "tests/*" \
   --exclude-files "scripts/*" \
-  --exclude-files "vendor/*" \
   --fail-under 90
 
 echo "Coverage report generated in tarpaulin-report.html, cobertura.xml, and lcov.info"
