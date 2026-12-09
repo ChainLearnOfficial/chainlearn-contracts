@@ -65,6 +65,15 @@ fi
 
 DEFAULT_GAS_LIMIT="${DEFAULT_GAS_LIMIT:-0}"
 
+is_nonneg_int() {
+    [[ "$1" =~ ^[0-9]+$ ]]
+}
+
+if ! is_nonneg_int "$DEFAULT_GAS_LIMIT"; then
+    echo "Error: invalid non-numeric DEFAULT_GAS_LIMIT '$DEFAULT_GAS_LIMIT'." >&2
+    exit 1
+fi
+
 # Resolve the threshold for an operation name (e.g. "create_course"), falling
 # back to DEFAULT_GAS_LIMIT. Prints the numeric limit, or an empty string when
 # the operation is not gated.
@@ -90,36 +99,61 @@ else
 fi
 echo ""
 echo "Running gas benchmarks (via cargo test)..."
-# Capture output without letting a failing test abort the script here, so the
-# "no benchmark output found" check below can report the failure with context.
-cargo test --test gas_benchmarks -- --nocapture --test-threads=1 2>&1 | tee "$RAW_OUTPUT" >/dev/null || true
+# Capture real cargo test exit status without swallowing test failures.
+set +e
+cargo test --test gas_benchmarks -- --nocapture --test-threads=1 >"$RAW_OUTPUT" 2>&1
+TEST_EXIT=$?
+set -e
 
 echo ""
 printf "%-45s %15s %15s %10s\n" "OPERATION" "CPU INSNS" "THRESHOLD" "STATUS"
 
 OVER_LIMIT=0
+INVALID_THRESHOLD=0
 FOUND=0
 while IFS= read -r line; do
     op=$(echo "$line" | sed -E 's/^bench ([a-zA-Z0-9_→ ]+): ([0-9]+) CPU insns$/\1/')
     cost=$(echo "$line" | sed -E 's/^bench ([a-zA-Z0-9_→ ]+): ([0-9]+) CPU insns$/\2/')
     FOUND=1
 
+    if ! is_nonneg_int "$cost"; then
+        echo "Error: invalid non-numeric CPU cost '$cost' for operation '$op'." >&2
+        INVALID_THRESHOLD=1
+        continue
+    fi
+
     limit=$(op_limit "$op")
     status="OK"
     if [ -z "$limit" ]; then
         status="NOT GATED"
         limit="—"
+    elif ! is_nonneg_int "$limit"; then
+        echo "Error: invalid non-numeric threshold '$limit' for operation '$op'." >&2
+        status="INVALID"
+        INVALID_THRESHOLD=1
     elif [ "$cost" -gt "$limit" ]; then
         status="OVER LIMIT"
         OVER_LIMIT=1
     fi
     printf "%-45s %15s %15s %10s\n" "$op" "$cost" "$limit" "$status"
-done < <(grep -E '^bench .+: [0-9]+ CPU insns$' "$RAW_OUTPUT")
+done < <(grep -E '^bench .+: [0-9]+ CPU insns$' "$RAW_OUTPUT" || true)
+
+if [ "$TEST_EXIT" -ne 0 ]; then
+    echo "Error: 'cargo test --test gas_benchmarks' failed with exit code $TEST_EXIT." >&2
+    echo "--- test output ---" >&2
+    cat "$RAW_OUTPUT" >&2
+    exit "$TEST_EXIT"
+fi
 
 if [ "$FOUND" -eq 0 ]; then
     echo "Error: no benchmark output found. Did 'cargo test --test gas_benchmarks' fail?"
     echo "--- test output ---"
     cat "$RAW_OUTPUT"
+    exit 1
+fi
+
+if [ "$INVALID_THRESHOLD" -eq 1 ]; then
+    echo "Error: one or more gas thresholds or measurements are non-numeric." >&2
     exit 1
 fi
 
