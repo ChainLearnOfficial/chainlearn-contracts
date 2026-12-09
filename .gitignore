@@ -4,5 +4,24 @@ test_snapshots/
 *.mimo
 mimo/
 /coverage/
-deployments-*.prev.json
 .worktrees/
+
+# Deployment state & backups
+deployments-*.json
+deployments-*.prev.json
+deployments-*.backup.*.json
+.deploy-partial-*.json
+
+# Script-generated artifacts & logs
+fetched_*.wasm
+initialize-output.log
+
+# Coverage reports
+tarpaulin-report.html
+cobertura.xml
+lcov.info
+
+# Local environment & secret-prone files
+.env
+.env.*
+!.env.example
