@@ -172,10 +172,10 @@ if new_max_supply > max_allowed {
 
 **Mitigation**:
 
-- **Delayed admin transfer**: 48-hour delay (172,800 seconds) before new admin can accept
-- **Cancel window**: Current admin can cancel pending transfer
-- **Multi-sig for critical ops**: Upgrades require two admin signatures
-- **Emergency pause**: Can freeze all operations
+- **Delayed admin transfer**: 48-hour default delay (172,800 seconds) via `initiate_admin_transfer()` / `accept_admin_transfer()` before a new admin takes control
+- **Cancel window**: Current admin can cancel a pending transfer via `cancel_admin_transfer()`
+- **Optional multi-sig upgrade path**: `learn-token` exposes `upgrade_multisig()` requiring two distinct `Admin` role holders, though single-admin `upgrade()` remains available on all three contracts (`learn-token`, `credential-nft`, `progress-tracker`); operationally, use a Soroban multi-sig account as the admin key for two-man-rule enforcement
+- **Emergency pause**: `pause()` / `unpause()` can freeze state-mutating operations
 
 ### 8. Contract Upgrade Attacks
 
@@ -183,10 +183,10 @@ if new_max_supply > max_allowed {
 
 **Mitigation**:
 
-- Multi-sig required for upgrades
-- State preserved across upgrades (only wasm replaced)
-- Upgrade version tracked on-chain
-- Wasm hash stored for verification
+- **Admin authorization**: `upgrade()` requires `admin.require_auth()` in `learn-token` (`contracts/learn-token/src/lib.rs`) and `AdminRole::Admin` + `caller.require_auth()` in `credential-nft` (`contracts/credential-nft/src/lib.rs`) and `progress-tracker` (`contracts/progress-tracker/src/lib.rs`) — single-admin `upgrade()` can execute immediately without a second signature
+- **Opt-in multi-sig upgrade**: `learn-token::upgrade_multisig()` requires two distinct `Admin` role holders (`caller` and `co_signer`), available as an optional alternative to single-admin `upgrade()`
+- **State preservation**: Persistent storage is preserved across upgrades (only WASM bytecode is replaced via `env.deployer().update_current_contract_wasm()`)
+- **On-chain auditability**: Upgrade version counter (`upgrade_version()`) and installed WASM hash (`wasm_hash()`) are stored on-chain and emitted via `upgraded` events
 
 ### 9. Governance: Flash-Loan Voting
 
@@ -229,18 +229,10 @@ if !is_admin(&env, &caller) {
 
 **Mitigation**:
 
-- Voting period has fixed duration (time-bounded voting window)
-- Proposal creation has minimum collateral requirement
-- Voting window closes automatically after deadline
-- Proposal parameters (duration, quorum) set at proposal creation and cannot be changed
-
-```rust
-// Fixed voting deadline prevents indefinite voting
-let voting_deadline = current_time + VOTING_PERIOD;
-if current_time > voting_deadline {
-    panic!("voting period has expired");
-}
-```
+- **Admin-gated proposal creation**: `create_proposal()` (`contracts/learn-token/src/lib.rs`) requires `admin.require_auth()`, preventing arbitrary non-admin accounts from spamming proposals (note: there is no on-chain collateral requirement and no quorum parameter)
+- **Validated immutable schedule**: `create_proposal()` requires `choices >= 2`, `end_time > start_time`, and a past `snapshot_ledger < env.ledger().sequence()`, and stores those bounds on the `Proposal` record
+- **Time-bounded voting window**: `vote()` enforces `start_time <= env.ledger().timestamp() <= end_time`, automatically rejecting early or post-deadline votes
+- **Double-vote prevention**: `vote()` records a per-voter `TokenDataKey::Vote(ProposalVoteKey)` entry so each address can vote at most once per proposal using its historical balance at `snapshot_ledger`
 
 ### 12. Vesting: Cliff Bypass
 
