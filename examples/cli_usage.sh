@@ -25,8 +25,16 @@ TOKEN_ID="C..."
 CREDENTIAL_ID="C..."
 
 # Network settings
-RPC_URL="https://soroban-testnet.stellar.org:443"
-NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
+RPC_URL="${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org:443}"
+if [ -z "${STELLAR_NETWORK_PASSPHRASE:-}" ]; then
+    if [[ "$RPC_URL" == *"mainnet"* ]]; then
+        NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
+    else
+        NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
+    fi
+else
+    NETWORK_PASSPHRASE="$STELLAR_NETWORK_PASSPHRASE"
+fi
 
 # Admin and learner addresses
 ADMIN_ADDRESS="G..."
@@ -246,14 +254,31 @@ invoke "$TOKEN_ID" get_claim_history \
 # 10. ADMIN: Mint Credential NFT
 # ══════════════════════════════════════════════════════════════════════
 
-echo "[18] Minting credential NFT (score must match verified average: 88)..."
-
-invoke "$CREDENTIAL_ID" mint_credential \
+echo "[18] Minting credential NFT (dual-auth: requires both caller and learner signatures)..."
+# Signer model:
+#   Single-signer: create_course, enroll, complete_module, submit_quiz_score, claim_reward
+#   Dual-signer:   mint_credential (enforces caller.require_auth() AND to.require_auth())
+MINT_XDR=$(soroban contract invoke \
+    --id "$CREDENTIAL_ID" \
+    --source "$ADMIN_KEY" \
+    --rpc-url "$RPC_URL" \
+    --network-passphrase "$NETWORK_PASSPHRASE" \
+    --build-only \
+    -- \
+    mint_credential \
     --caller "$ADMIN_ADDRESS" \
     --to "$LEARNER_ADDRESS" \
     --course_id "rust_101" \
     --score 88 \
-    --metadata_uri "ipfs://Qm1234567890abcdef"
+    --metadata_uri "ipfs://Qm1234567890abcdef")
+
+MINT_SIGNED_XDR=$(echo "$MINT_XDR" | soroban tx sign \
+    --sign-with-key "$LEARNER_KEY" \
+    --network-passphrase "$NETWORK_PASSPHRASE")
+
+echo "$MINT_SIGNED_XDR" | soroban tx send \
+    --rpc-url "$RPC_URL" \
+    --network-passphrase "$NETWORK_PASSPHRASE"
 
 echo "  Credential minted!"
 
