@@ -305,6 +305,30 @@ if claimable > 0 {
 - Maximum page sizes for paginated reads
 - Supply caps on token minting
 
+## Dependency and Supply-Chain Trust Assumptions
+
+ChainLearn contracts rely on an external Rust, Soroban, and CI/CD toolchain. Operators, auditors, and integrators should account for the following trust boundaries:
+
+### 1. Soroban SDK and Stellar Host Runtime
+- **Trusted components:** `soroban-sdk`, its procedural macros (`soroban-sdk-macros`), and the Stellar validator host runtime executing compiled WASM bytecode.
+- **Mitigations:** Pin exact dependency versions in `Cargo.lock`, audit `soroban-sdk` release notes and security advisories before upgrading, and run the full workspace test suite after every SDK bump.
+
+### 2. Compiler, CLI, and WASM Optimization Toolchain
+- **Trusted components:** The Rust compiler (`rustc` / `wasm32-unknown-unknown` target), `soroban-cli` (pinned to `21.0.0` in contributor and upgrade docs), and `wasm-opt` (Binaryen) used by `scripts/optimize-wasm.sh`.
+- **Mitigations:** Build release artifacts with `--locked`, verify on-chain bytecode SHA-256 hashes against local optimized WASM outputs via `scripts/verify.sh`, and keep CI toolchains pinned rather than floating.
+
+### 3. Third-Party Crate Dependencies
+- **Trusted components:** Transitive crates resolved from `crates.io` in `Cargo.lock`.
+- **Mitigations:** Enforce license, ban, and advisory policies through `deny.toml` (`cargo-deny`) and `cargo-audit` in CI, keep `#![forbid(unsafe_code)]` where applicable, and avoid unmaintained or orphaned vendored crypto code.
+
+### 4. CI/CD Workflows and Secret Management
+- **Trusted components:** GitHub Actions runners, third-party workflow actions, and deployment secrets (`STELLAR_SECRET_KEY`, `SOROBAN_RPC_URL`).
+- **Mitigations:** Pin GitHub Actions to immutable commit SHAs, enforce least-privilege workflow `permissions`, scan commits with `gitleaks` / `scripts/malware_scan.py` / Trivy in `.github/workflows/malware-protection.yml`, and gate deployments behind protected GitHub Environments.
+
+### 5. Off-Chain RPC and Indexer Infrastructure
+- **Trusted components:** Soroban RPC endpoints and off-chain indexers queried by clients and monitoring scripts.
+- **Mitigations:** Treat RPC responses as untrusted for critical admin actions; verify contract IDs, WASM hashes, and transaction simulation results independently before signing.
+
 ## Security Checklist
 
 - [x] All state-changing functions require authorization
@@ -319,6 +343,7 @@ if claimable > 0 {
 - [x] Input validation on all parameters
 - [x] No force unwraps in production code
 - [x] Events for all state changes
+- [x] Dependency, toolchain, and CI/CD supply-chain trust assumptions documented
 
 ## Related Documentation
 
