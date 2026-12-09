@@ -10,6 +10,3 @@ paths = [
   "docs/compose/plans/",
 ]
 
-[[allowlists]]
-description = "Doc-comment PEM example inside vendored ed25519-dalek sources (leftover vendor tree tracked for removal in issue #779)."
-paths = ["vendor/"]
