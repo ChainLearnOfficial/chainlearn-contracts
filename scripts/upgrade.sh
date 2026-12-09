@@ -144,14 +144,37 @@ for field in "$LEARN_TOKEN_ID" "$CREDENTIAL_NFT_ID" "$PROGRESS_TRACKER_ID"; do
     fi
 done
 
-CALLER_ADDRESS=$(soroban config identity address default 2>/dev/null || true)
+# Derive the Stellar public address (G...) directly from STELLAR_SECRET_KEY.
+# Uses an isolated temporary XDG_CONFIG_HOME so any local `default` soroban
+# identity can never leak into or override the signing key's address (#767).
+resolve_address_from_secret_key() {
+    local secret_key="$1"
+    local tmp_cfg addr
+    tmp_cfg=$(mktemp -d)
+    trap 'rm -rf "$tmp_cfg"' RETURN
+
+    if addr=$(XDG_CONFIG_HOME="$tmp_cfg" soroban keys add _ephemeral_signer --secret-key <<< "$secret_key" >/dev/null 2>&1         && XDG_CONFIG_HOME="$tmp_cfg" soroban keys address _ephemeral_signer 2>/dev/null); then
+        if [[ "$addr" =~ ^G[A-Z2-7]{55}$ ]]; then
+            printf '%s\n' "$addr"
+            return 0
+        fi
+    fi
+
+    if addr=$(XDG_CONFIG_HOME="$tmp_cfg" soroban config identity add _ephemeral_signer --secret-key <<< "$secret_key" >/dev/null 2>&1         && XDG_CONFIG_HOME="$tmp_cfg" soroban config identity address _ephemeral_signer 2>/dev/null); then
+        if [[ "$addr" =~ ^G[A-Z2-7]{55}$ ]]; then
+            printf '%s\n' "$addr"
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
+CALLER_ADDRESS=$(resolve_address_from_secret_key "$STELLAR_SECRET_KEY" 2>/dev/null || true)
 if [ -z "$CALLER_ADDRESS" ]; then
-    CALLER_ADDRESS=$(soroban contract invoke \
-        --id "$LEARN_TOKEN_ID" \
-        --rpc-url "$RPC_URL" \
-        --network-passphrase "$NETWORK_PASSPHRASE" \
-        -- \
-        admin 2>/dev/null | tr -d '"' || true)
+    echo "Error: Failed to derive caller address from STELLAR_SECRET_KEY."
+    echo "Verify that STELLAR_SECRET_KEY is a valid Stellar secret key (S...) and that the soroban CLI is installed."
+    exit 1
 fi
 
 echo "=== ChainLearn Contract Upgrade ==="

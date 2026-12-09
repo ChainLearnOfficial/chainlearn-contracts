@@ -139,8 +139,5 @@ jobs:
         run: |
           set -euo pipefail
           echo "Initializing contracts on ${NETWORK}..."
-          # initialize.sh resolves the admin via the default soroban identity, so
-          # register it from the secret key before running.
-          soroban keys add default --secret-key "$STELLAR_SECRET_KEY" >/dev/null
           ./scripts/initialize.sh "${NETWORK}" 2>&1 | tee initialize-output.log
           echo "Initialization completed successfully."
