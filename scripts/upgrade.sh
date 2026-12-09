@@ -225,14 +225,26 @@ upgrade_contract() {
         upgrade_version 2>/dev/null || echo "0")
     echo "    Current version: $current_version"
 
+    local upgrade_args=(upgrade --new_wasm_hash "$wasm_hash")
+    if [ "$label" = "credential-nft" ] || [ "$label" = "progress-tracker" ]; then
+        local caller_addr="${ADMIN_ADDRESS:-}"
+        if [ -z "$caller_addr" ]; then
+            caller_addr=$(soroban keys address "$STELLAR_SECRET_KEY" 2>/dev/null || soroban config identity address default 2>/dev/null || true)
+        fi
+        if [ -z "$caller_addr" ]; then
+            echo "Error: Could not resolve admin caller address for $label upgrade (set ADMIN_ADDRESS or configure soroban identity)." >&2
+            return 1
+        fi
+        upgrade_args=(upgrade --caller "$caller_addr" --new_wasm_hash "$wasm_hash")
+    fi
+
     soroban contract invoke \
         --id "$contract_id" \
         --source "$STELLAR_SECRET_KEY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
-        upgrade \
-        --new_wasm_hash "$wasm_hash"
+        "${upgrade_args[@]}"
 
     # Verify the upgrade landed
     local new_version
