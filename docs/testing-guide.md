@@ -79,3 +79,89 @@ Thresholds are defined in `scripts/gas-thresholds.env`. To update one:
    in-test baselines use roughly 2x the observed cost).
 3. Commit the changed threshold together with the change that moved the cost,
    and explain the increase in the pull request.
+
+## Gas Benchmarks (`tests/benchmarks/`)
+
+Performance and Soroban budget regressions are tracked in `tests/benchmarks/`:
+
+- `tests/benchmarks/gas_benchmarks.rs` — single-contract CPU instruction and memory metering for `learn-token`, `credential-nft`, and `progress-tracker`.
+- `tests/benchmarks/xcontract_calls.rs` — cross-contract invocation overhead benchmarks.
+
+Run benchmarks locally with:
+
+```bash
+./scripts/estimate-gas.sh --thresholds scripts/gas-thresholds.env
+```
+
+## Security Test Suites
+
+Security-critical invariants are verified across dedicated test suites and audit checklists:
+
+- **Reentrancy protection:** Verify state transitions occur before external contract calls (checks-effects-interactions) and review [docs/reentrancy-protection-audit.md](reentrancy-protection-audit.md).
+- **Arithmetic & overflow safety:** Test boundary inputs (`0`, `1`, `i128::MAX`, `u64::MAX`) to confirm checked arithmetic rejects overflow/underflow rather than wrapping (see [docs/overflow-protection-audit.md](overflow-protection-audit.md)).
+- **Double-spending & authorization:** Verify `require_auth()` enforcement for every privileged/mutating entrypoint, replay prevention on course completion rewards, and rejection of unauthorized callers via `#[should_panic]` or `try_*` client methods.
+
+## Cross-Contract Test Patterns
+
+Integration tests under `tests/integration/` deploy multiple contracts in a single `soroban_sdk::Env` and wire their contract IDs together:
+
+1. Create a shared `Env::default()` and enable `env.mock_all_auths()` for happy-path flows (or mock targeted auths with `env.mock_auths(&[...])` for authorization tests).
+2. Register each contract (`learn-token`, `credential-nft`, `progress-tracker`) using `env.register(ContractType, ())` and construct typed clients.
+3. Initialize each contract with the peer contract IDs so `progress-tracker` can mint rewards via `learn-token` and issue credentials via `credential-nft`.
+4. Assert post-conditions across **all** participating contracts (token balances, NFT ownership/metadata, and completion state).
+
+Run integration tests with:
+
+```bash
+cargo test --test '*'
+```
+
+## Fuzzing & Property-Based Testing
+
+For state-heavy or arithmetic-sensitive functions (token transfers, reward calculations, progress thresholds):
+
+- **Property-based testing:** Test invariants across randomized input sequences (e.g. total supply conservation after arbitrary mint/transfer/burn sequences, monotonic progress updates, and idempotency of repeated queries).
+- **Edge-case sweeps:** Always pair property tests with deterministic boundary tests (`0`, `1`, max bounds, duplicate IDs, and unauthorized addresses) so failures remain reproducible in CI.
+
+## Complete Test Template for a New Contract Function
+
+Use this template when adding a new contract entrypoint:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::{testutils::Address as _, Address, Env};
+
+    #[test]
+    fn test_new_function_happy_path() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let contract_id = env.register(MyContract, ());
+        let client = MyContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+
+        client.initialize(&admin);
+        let result = client.new_function(&user, &100_i128);
+
+        assert_eq!(result, 100_i128);
+    }
+
+    #[test]
+    fn test_new_function_rejects_invalid_input() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let contract_id = env.register(MyContract, ());
+        let client = MyContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+
+        client.initialize(&admin);
+        let err = client.try_new_function(&user, &-1_i128);
+        assert!(err.is_err());
+    }
+}
+```
