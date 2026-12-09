@@ -144,14 +144,48 @@ for field in "$LEARN_TOKEN_ID" "$CREDENTIAL_NFT_ID" "$PROGRESS_TRACKER_ID"; do
     fi
 done
 
-CALLER_ADDRESS=$(soroban config identity address default 2>/dev/null || true)
-if [ -z "$CALLER_ADDRESS" ]; then
-    CALLER_ADDRESS=$(soroban contract invoke \
-        --id "$LEARN_TOKEN_ID" \
+resolve_caller_address() {
+    local addr=""
+    if command -v stellar &>/dev/null; then
+        addr=$(stellar keys address "$STELLAR_SECRET_KEY" 2>/dev/null || true)
+    fi
+    if [ -z "$addr" ]; then
+        addr=$(soroban keys address "$STELLAR_SECRET_KEY" 2>/dev/null || true)
+    fi
+    if [ -z "$addr" ]; then
+        addr=$(soroban config identity address default 2>/dev/null || true)
+    fi
+    echo "$addr"
+}
+
+verify_caller_is_admin() {
+    local contract_id="$1"
+    local label="$2"
+    local contract_admin
+    contract_admin=$(soroban contract invoke \
+        --id "$contract_id" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
         admin 2>/dev/null | tr -d '"' || true)
+
+    if [ -z "$contract_admin" ]; then
+        echo "Error: Could not fetch admin() for $label ($contract_id). Aborting before WASM install." >&2
+        exit 1
+    fi
+    if [ "$CALLER_ADDRESS" != "$contract_admin" ]; then
+        echo "Error: Caller $CALLER_ADDRESS is not the admin of $label ($contract_id)." >&2
+        echo "  Expected admin: $contract_admin" >&2
+        echo "  Aborting before installing WASM so no fees are spent." >&2
+        exit 1
+    fi
+    echo "  Verified admin for $label: $CALLER_ADDRESS"
+}
+
+CALLER_ADDRESS=$(resolve_caller_address)
+if [ -z "$CALLER_ADDRESS" ]; then
+    echo "Error: Unable to derive caller public address from STELLAR_SECRET_KEY." >&2
+    exit 1
 fi
 
 echo "=== ChainLearn Contract Upgrade ==="
@@ -170,6 +204,18 @@ if ! curl -s --max-time 10 "$RPC_URL" > /dev/null; then
     exit 1
 fi
 echo "RPC reachable."
+echo ""
+
+echo "Verifying caller ($CALLER_ADDRESS) is contract admin before building/installing WASM..."
+if [ "$CONTRACT_FILTER" = "all" ] || [ "$CONTRACT_FILTER" = "learn-token" ]; then
+    verify_caller_is_admin "$LEARN_TOKEN_ID" "learn-token"
+fi
+if [ "$CONTRACT_FILTER" = "all" ] || [ "$CONTRACT_FILTER" = "credential-nft" ]; then
+    verify_caller_is_admin "$CREDENTIAL_NFT_ID" "credential-nft"
+fi
+if [ "$CONTRACT_FILTER" = "all" ] || [ "$CONTRACT_FILTER" = "progress-tracker" ]; then
+    verify_caller_is_admin "$PROGRESS_TRACKER_ID" "progress-tracker"
+fi
 echo ""
 
 # ── Step 1: Build new WASM ────────────────────────────────────────────
