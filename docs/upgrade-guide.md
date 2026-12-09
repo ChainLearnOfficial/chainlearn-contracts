@@ -139,7 +139,7 @@ Alternatively, run the automated upgrade script with `--multisig`:
 ### Option C: Using Deploy Script
 
 > [!NOTE]
-> `scripts/deploy.sh` enforces a safety guard (lines 62-66) that refuses to run if `deployments-<network>.json` already exists to prevent accidental overwrites. You must back up or remove the existing deployment file before redeploying.
+> `scripts/deploy.sh` enforces a safety guard (`if [ -f "$DEPLOY_FILE" ] && [ "$RESUME" = false ]`, lines 129-133) that refuses to run if `deployments-<network>.json` already exists (unless `--resume` is used) to prevent accidental overwrites. You must back up or remove the existing deployment file before redeploying.
 
 ```bash
 # 1. Back up existing deployment file (recommended before re-deploying)
