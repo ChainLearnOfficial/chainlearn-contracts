@@ -56,8 +56,27 @@ if [ -n "$SINGLE_LIMIT" ]; then
     # Backwards-compatible single-limit mode: same limit for every operation.
     DEFAULT_GAS_LIMIT="$SINGLE_LIMIT"
 elif [ -f "$THRESHOLDS_FILE" ]; then
-    # shellcheck disable=SC1090
-    source "$THRESHOLDS_FILE"
+    # Parse thresholds as strict KEY=NUMERIC_VALUE data instead of sourcing arbitrary shell (#799).
+    parse_thresholds_file() {
+        local file="$1"
+        local line_num=0
+        local line key val
+        while IFS= read -r line || [ -n "$line" ]; do
+            line_num=$((line_num + 1))
+            line="${line%%#*}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [ -z "$line" ] && continue
+            if [[ ! "$line" =~ ^(DEFAULT_GAS_LIMIT|GAS_LIMIT_[A-Za-z0-9_]+)=([0-9]+)$ ]]; then
+                echo "Error: Invalid threshold entry at ${file}:${line_num}: $line" >&2
+                return 1
+            fi
+            key="${BASH_REMATCH[1]}"
+            val="${BASH_REMATCH[2]}"
+            printf -v "$key" '%s' "$val"
+        done < "$file"
+    }
+    parse_thresholds_file "$THRESHOLDS_FILE"
 else
     echo "Error: threshold file '$THRESHOLDS_FILE' not found."
     exit 1
