@@ -5,6 +5,10 @@ on:
     tags:
       - 'v*.*.*'
 
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Deploy to Soroban
@@ -83,6 +87,25 @@ jobs:
                           progress_tracker: $progress_tracker}}' \
             > "deployments-${NETWORK}.json"
           echo "Wrote deployments-${NETWORK}.json:"
+          cat "deployments-${NETWORK}.json"
+
+          {
+            echo "### Soroban Contract Deployment (${NETWORK})"
+            echo ""
+            echo "| Contract | Address |"
+            echo "| --- | --- |"
+            echo "| learn-token | \`${LEARN_TOKEN_ID}\` |"
+            echo "| credential-nft | \`${CREDENTIAL_NFT_ID}\` |"
+            echo "| progress-tracker | \`${PROGRESS_TRACKER_ID}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload deployment record artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: deployments-${{ env.NETWORK }}-${{ github.ref_name }}
+          path: deployments-${{ env.NETWORK }}.json
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Verify Deployment
         env:
