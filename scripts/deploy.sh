@@ -281,18 +281,27 @@ if [ "$RESUME" = true ] && [ -f "$PARTIAL_STATE_FILE" ]; then
     PROGRESS_TRACKER_ID=$(jq -r '.contracts.progress_tracker // empty' "$PARTIAL_STATE_FILE")
 fi
 
-save_partial_state() {
-    cat > "$PARTIAL_STATE_FILE" << EOF
-{
-  "network": "$NETWORK",
-  "updated_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-  "contracts": {
-    "learn_token": "${LEARN_TOKEN_ID:-}",
-    "credential_nft": "${CREDENTIAL_NFT_ID:-}",
-    "progress_tracker": "${PROGRESS_TRACKER_ID:-}"
-  }
+validate_contract_id() {
+    local label="$1"
+    local cid="$2"
+    if [[ ! "$cid" =~ ^C[A-Z0-9]{55,62}$ ]]; then
+        echo "Error: Malformed contract ID returned for $label: $cid" >&2
+        return 1
+    fi
 }
-EOF
+
+save_partial_state() {
+    local tmp_file
+    tmp_file="$(mktemp "${PARTIAL_STATE_FILE}.XXXXXX")"
+    jq -n \
+        --arg network "$NETWORK" \
+        --arg updated_at "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+        --arg learn_token "${LEARN_TOKEN_ID:-}" \
+        --arg credential_nft "${CREDENTIAL_NFT_ID:-}" \
+        --arg progress_tracker "${PROGRESS_TRACKER_ID:-}" \
+        '{network: $network, updated_at: $updated_at, contracts: {learn_token: $learn_token, credential_nft: $credential_nft, progress_tracker: $progress_tracker}}' \
+        > "$tmp_file"
+    mv "$tmp_file" "$PARTIAL_STATE_FILE"
 }
 
 handle_deployment_failure() {
@@ -334,6 +343,7 @@ else
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}")
+    validate_contract_id "learn-token" "$LEARN_TOKEN_ID"
     save_partial_state
     echo "  learn-token deployed: $LEARN_TOKEN_ID"
 fi
@@ -350,6 +360,7 @@ else
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}")
+    validate_contract_id "credential-nft" "$CREDENTIAL_NFT_ID"
     save_partial_state
     echo "  credential-nft deployed: $CREDENTIAL_NFT_ID"
 fi
@@ -366,6 +377,7 @@ else
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}")
+    validate_contract_id "progress-tracker" "$PROGRESS_TRACKER_ID"
     save_partial_state
     echo "  progress-tracker deployed: $PROGRESS_TRACKER_ID"
 fi
@@ -374,17 +386,14 @@ fi
 trap - ERR
 
 # Write final deployment info to file and validate (#60)
-cat > "$DEPLOY_FILE" << EOF
-{
-  "network": "$NETWORK",
-  "deployed_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-  "contracts": {
-    "learn_token": "$LEARN_TOKEN_ID",
-    "credential_nft": "$CREDENTIAL_NFT_ID",
-    "progress_tracker": "$PROGRESS_TRACKER_ID"
-  }
-}
-EOF
+jq -n \
+    --arg network "$NETWORK" \
+    --arg deployed_at "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+    --arg learn_token "$LEARN_TOKEN_ID" \
+    --arg credential_nft "$CREDENTIAL_NFT_ID" \
+    --arg progress_tracker "$PROGRESS_TRACKER_ID" \
+    '{network: $network, deployed_at: $deployed_at, contracts: {learn_token: $learn_token, credential_nft: $credential_nft, progress_tracker: $progress_tracker}}' \
+    > "$DEPLOY_FILE"
 
 # Remove partial state file upon complete success (#603)
 rm -f "$PARTIAL_STATE_FILE"
