@@ -141,6 +141,13 @@ if [ -f "$PARTIAL_STATE_FILE" ] && [ "$RESUME" = false ]; then
     exit 1
 fi
 
+# Guard --resume when no partial state file exists (#790)
+if [ "$RESUME" = true ] && [ ! -f "$PARTIAL_STATE_FILE" ]; then
+    echo "Error: --resume was specified, but no partial deployment state file was found at $PARTIAL_STATE_FILE." >&2
+    echo "Run without --resume to start a fresh deployment." >&2
+    exit 1
+fi
+
 # Build all contracts first so bytecode sizes are known for estimation and deployment
 echo "[1/4] Building contracts..."
 cargo build --release --target wasm32-unknown-unknown --workspace
@@ -274,7 +281,11 @@ LEARN_TOKEN_ID=""
 CREDENTIAL_NFT_ID=""
 PROGRESS_TRACKER_ID=""
 
-if [ "$RESUME" = true ] && [ -f "$PARTIAL_STATE_FILE" ]; then
+if [ "$RESUME" = true ]; then
+    if [ ! -f "$PARTIAL_STATE_FILE" ]; then
+        echo "Error: --resume was specified, but partial deployment state file not found: $PARTIAL_STATE_FILE" >&2
+        exit 1
+    fi
     echo "Resuming deployment from partial state in $PARTIAL_STATE_FILE..."
     LEARN_TOKEN_ID=$(jq -r '.contracts.learn_token // empty' "$PARTIAL_STATE_FILE")
     CREDENTIAL_NFT_ID=$(jq -r '.contracts.credential_nft // empty' "$PARTIAL_STATE_FILE")
