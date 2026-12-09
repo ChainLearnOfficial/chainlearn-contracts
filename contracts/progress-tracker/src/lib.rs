@@ -80,7 +80,9 @@ impl ProgressTracker {
     ///
     /// Lets external tools (indexers, block explorers, upgrade tooling)
     /// identify which contract and release is deployed, and how many times
-    /// it has been upgraded in place, without inferring it from behavior.
+    /// it has been upgraded in place via `upgrade()` (starting at `0` at
+    /// `initialize()` and incremented by `1` on each upgrade), without
+    /// inferring it from behavior.
     pub fn contract_metadata(env: Env) -> VersionedContractMetadata {
         let metadata = env
             .storage()
@@ -98,10 +100,9 @@ impl ProgressTracker {
 
     /// Get the contract's on-chain upgrade counter on its own (#219).
     ///
-    /// Starts at `0` for a never-upgraded contract. progress-tracker has no
-    /// in-place upgrade mechanism yet, so this only ever reads back the
-    /// value set at `initialize()` today; it is queryable now so indexers
-    /// and future upgrade tooling have a stable key to bump and read.
+    /// Starts at `0` at `initialize()` and is incremented by `1` on each
+    /// `upgrade()` call (which also stores the new `WasmHash` and emits an
+    /// `upgraded` event).
     pub fn contract_version(env: Env) -> u32 {
         env.storage()
             .persistent()

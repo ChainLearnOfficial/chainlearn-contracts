@@ -156,9 +156,9 @@ pub struct VersionedContractMetadata {
     /// The contract's crate name and semantic version (#107).
     pub metadata: ContractMetadata,
     /// Number of times this contract has been upgraded in place (#219).
-    /// Starts at `0` for a freshly initialized contract and is bumped by
-    /// whatever upgrade mechanism the contract adopts; progress-tracker has
-    /// none yet, so this only ever reads back the initialized value today.
+    /// Starts at `0` for a freshly initialized contract and is incremented
+    /// by `1` on each `upgrade()` call (which also records `WasmHash` and
+    /// emits an `upgraded` event).
     pub version: u32,
 }
 
