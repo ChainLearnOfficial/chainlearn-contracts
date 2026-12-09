@@ -54,6 +54,9 @@ jobs:
             echo "OK: $wasm_file ($size bytes)"
           done
 
+      - name: WASM size regression check
+        run: ./scripts/check-wasm-size.sh --thresholds scripts/wasm-size-thresholds.env
+
       - name: Run tests
         run: cargo test --workspace
 

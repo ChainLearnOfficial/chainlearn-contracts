@@ -155,3 +155,13 @@ of its settings needed to change.
    the longest function docs (for example `transfer` in credential-nft, which
    has several paragraphs) to one-line summaries, and moving long explanations
    into module-level docs, keeps most of the benefit.
+
+## CI WASM Size Regression Check
+
+CI enforces a maximum compiled WASM size per contract via `./scripts/check-wasm-size.sh` (invoked in `.github/workflows/ci.yml` after `cargo build --release --target wasm32-unknown-unknown --workspace`).
+
+- **Configuration file:** `scripts/wasm-size-thresholds.env` (`WASM_SIZE_LIMIT_KB=500` by default).
+- **Failure behavior:** If any contract `.wasm` exceeds `WASM_SIZE_LIMIT_KB`, the CI job fails with a GitHub Actions error annotation naming the offending contract and its size in KB.
+- **Adjusting the threshold:**
+  1. First run `./scripts/measure-size.sh` locally and investigate unexpected binary bloat (new crates, panic formatting, or unstripped symbols).
+  2. If the size increase is justified, update `WASM_SIZE_LIMIT_KB` in `scripts/wasm-size-thresholds.env` in the same pull request and explain the delta in the PR description.
