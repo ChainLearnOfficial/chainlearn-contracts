@@ -8,10 +8,7 @@ targets = [
 version = 2
 yanked = "deny"
 ignore = [
-    # paste is unmaintained but pulled in transitively via soroban-sdk's
-    # wasm interpreter (soroban-wasmi -> wasmi_core); no safe upgrade
-    # exists upstream and we don't control this dependency directly.
-    "RUSTSEC-2024-0436",
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained but pulled in transitively via soroban-sdk's wasm interpreter (soroban-wasmi -> wasmi_core); no safe upstream replacement yet; review on next soroban-sdk major bump.", expires = "2027-06-01" },
 ]
 
 [licenses]
@@ -35,11 +32,20 @@ confidence-threshold = 0.8
 ignore = true
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = []
-skip = []
+skip = [
+    { name = "base64", version = "=0.13.1", reason = "Transitive duplicate in Cargo.lock (coexists with 0.22.1 via soroban-sdk/workspace dependency graph)" },
+    { name = "darling", version = "=0.20.11", reason = "Transitive duplicate in Cargo.lock (coexists with 0.23.0 via soroban-sdk/workspace dependency graph)" },
+    { name = "darling_core", version = "=0.20.11", reason = "Transitive duplicate in Cargo.lock (coexists with 0.23.0 via soroban-sdk/workspace dependency graph)" },
+    { name = "darling_macro", version = "=0.20.11", reason = "Transitive duplicate in Cargo.lock (coexists with 0.23.0 via soroban-sdk/workspace dependency graph)" },
+    { name = "hashbrown", version = "=0.11.2", reason = "Transitive duplicate in Cargo.lock (coexists with 0.17.1 via soroban-sdk/workspace dependency graph)" },
+    { name = "indexmap", version = "=1.8.2", reason = "Transitive duplicate in Cargo.lock (coexists with 2.14.0 via soroban-sdk/workspace dependency graph)" },
+    { name = "schemars", version = "=0.9.0", reason = "Transitive duplicate in Cargo.lock (coexists with 1.2.1 via soroban-sdk/workspace dependency graph)" },
+    { name = "syn", version = "=2.0.119", reason = "Transitive duplicate in Cargo.lock (coexists with 3.0.3 via soroban-sdk/workspace dependency graph)" },
+]
 skip-tree = []
 
 [sources]
