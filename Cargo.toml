@@ -15,8 +15,14 @@ members = [
     "packages/shared",
 ]
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
 [workspace.lints.clippy]
 all = "warn"
+
+[lints]
+workspace = true
 
 [workspace.dependencies]
 soroban-sdk = "21.0.0"
