@@ -70,8 +70,15 @@ DEFAULT_GAS_LIMIT="${DEFAULT_GAS_LIMIT:-0}"
 # the operation is not gated.
 op_limit() {
     local op="$1"
-    local var="GAS_LIMIT_${op}"
-    local val="${!var:-}"
+    # Sanitize non-identifier characters (e.g. spaces, arrows like '→' in e2e benchmarks)
+    # so indirect variable expansion never crashes under set -e.
+    local key
+    key=$(printf '%s' "$op" | sed -E 's/[^a-zA-Z0-9_]+/_/g; s/^_+|_+$//g')
+    local val=""
+    if [ -n "$key" ]; then
+        local var="GAS_LIMIT_${key}"
+        val="${!var:-}"
+    fi
     if [ -n "$val" ]; then
         echo "$val"
     elif [ "$DEFAULT_GAS_LIMIT" != "0" ] && [ -n "$DEFAULT_GAS_LIMIT" ]; then
@@ -100,8 +107,8 @@ printf "%-45s %15s %15s %10s\n" "OPERATION" "CPU INSNS" "THRESHOLD" "STATUS"
 OVER_LIMIT=0
 FOUND=0
 while IFS= read -r line; do
-    op=$(echo "$line" | sed -E 's/^bench ([a-zA-Z0-9_→ ]+): ([0-9]+) CPU insns$/\1/')
-    cost=$(echo "$line" | sed -E 's/^bench ([a-zA-Z0-9_→ ]+): ([0-9]+) CPU insns$/\2/')
+    op=$(echo "$line" | sed -E 's/^bench (.+): ([0-9]+) CPU insns$/\1/')
+    cost=$(echo "$line" | sed -E 's/^bench (.+): ([0-9]+) CPU insns$/\2/')
     FOUND=1
 
     limit=$(op_limit "$op")
