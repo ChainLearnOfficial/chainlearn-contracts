@@ -90,6 +90,8 @@ NEW_WASM_HASH=$(soroban contract install \
 echo "New WASM hash: $NEW_WASM_HASH"
 
 # 2. Upgrade the contract
+# Note: credential-nft and progress-tracker require --caller <ADMIN_ADDRESS>;
+# learn-token's single-admin upgrade omits --caller.
 soroban contract invoke \
     --id <CONTRACT_ID> \
     --source "$STELLAR_SECRET_KEY" \
@@ -97,6 +99,7 @@ soroban contract invoke \
     --network-passphrase "Test SDF Network ; September 2015" \
     -- \
     upgrade \
+    --caller <ADMIN_ADDRESS> \
     --new_wasm_hash "$NEW_WASM_HASH"
 ```
 
@@ -276,7 +279,8 @@ soroban contract invoke \
     --rpc-url https://soroban-testnet.stellar.org:443 \
     --network-passphrase "Test SDF Network ; September 2015" \
     -- \
-    pause
+    pause \
+    --caller <ADMIN_ADDRESS>
 ```
 
 2. **Prepare Previous Version**:
@@ -304,6 +308,7 @@ soroban contract invoke \
     --network-passphrase "Test SDF Network ; September 2015" \
     -- \
     upgrade \
+    --caller <ADMIN_ADDRESS> \
     --new_wasm_hash "$OLD_WASM_HASH"
 ```
 
@@ -315,7 +320,8 @@ soroban contract invoke \
     --rpc-url https://soroban-testnet.stellar.org:443 \
     --network-passphrase "Test SDF Network ; September 2015" \
     -- \
-    unpause
+    unpause \
+    --caller <ADMIN_ADDRESS>
 ```
 
 ### Complete Redeployment (Nuclear Option)
