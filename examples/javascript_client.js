@@ -22,7 +22,12 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 
 const RPC_URL =
   process.env.STELLAR_RPC_URL || "https://soroban-testnet.stellar.org:443";
-const NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
+// Derive default passphrase from RPC_URL unless explicitly overridden.
+const NETWORK_PASSPHRASE =
+  process.env.STELLAR_NETWORK_PASSPHRASE ||
+  (RPC_URL.includes("mainnet")
+    ? "Public Global Stellar Network ; September 2015"
+    : "Test SDF Network ; September 2015");
 
 const server = new StellarSdk.SorobanRpc.Server(RPC_URL, {
   allowHttp: RPC_URL.startsWith("http"),
@@ -35,7 +40,7 @@ const credentialNftId = process.env.CREDENTIAL_NFT_ID;
 /**
  * Build and send a Soroban contract invocation transaction.
  */
-async function invokeContract(contractId, method, args, sourceKeypair) {
+async function invokeContract(contractId, method, args, sourceKeypair, coSigners = []) {
   const contract = new StellarSdk.Contract(contractId);
   let txBuilder = await server.getTransactionBuilder(
     sourceKeypair,
@@ -47,7 +52,26 @@ async function invokeContract(contractId, method, args, sourceKeypair) {
   txBuilder = txBuilder.setTimeout(300);
 
   const tx = txBuilder.build();
-  tx.sign(sourceKeypair);
+  // Co-sign additional Soroban auth entries (e.g. learner for mint_credential)
+  if (coSigners.length > 0 && typeof StellarSdk.authorizeEntry === "function") {
+    const latestLedger = (await server.getLatestLedger()).sequence;
+    const validUntilLedgerSeq = latestLedger + 100;
+    for (const coSigner of coSigners) {
+      for (const txOp of tx.operations) {
+        if (txOp.auth) {
+          txOp.auth = txOp.auth.map((entry) =>
+            StellarSdk.authorizeEntry(
+              entry,
+              coSigner,
+              validUntilLedgerSeq,
+              NETWORK_PASSPHRASE
+            )
+          );
+        }
+      }
+    }
+  }
+  tx.sign(sourceKeypair, ...coSigners);
 
   const result = await server.sendTransaction(tx);
   if (result.status === "ERROR") {
@@ -194,12 +218,18 @@ async function claimRewards(learnerKeypair) {
   console.log("Rewards claimed! (100 tokens per quiz point)");
 }
 
-// ── 6. Admin: Mint Credential NFT ────────────────────────────────────
+// ── 6. Dual-Auth (Admin + Learner): Mint Credential NFT ────────────
+// Signer model summary:
+//   Single-signer (admin):   create_course, mint
+//   Single-signer (learner): enroll, complete_module, submit_quiz_score, claim_reward
+//   Dual-signer (caller + learner): mint_credential (requires both caller.require_auth() and to.require_auth())
 
 async function mintCredential(adminKeypair, learnerKeypair) {
   // Score must match the verified course average from progress-tracker
-  // (85 + 92) / 2 = 88
-  console.log("Minting credential NFT...");
+  // (85 + 92) / 2 = 88.
+  // mint_credential enforces both caller.require_auth() and to.require_auth(),
+  // so learnerKeypair must co-sign the Soroban auth entry alongside adminKeypair.
+  console.log("Minting credential NFT (dual-auth: admin + learner co-signature)...");
 
   await invokeContract(
     credentialNftId,
@@ -210,14 +240,15 @@ async function mintCredential(adminKeypair, learnerKeypair) {
       }), // caller (Minter or Admin)
       new StellarSdk.nativeToScVal(learnerKeypair.publicKey(), {
         type: "address",
-      }),
+      }), // to (Learner - must co-sign auth entry)
       new StellarSdk.nativeToScVal("rust_101", { type: "symbol" }),
       new StellarSdk.nativeToScVal(88, { type: "u32" }), // verified average
       new StellarSdk.nativeToScVal("ipfs://Qm1234567890abcdef", {
         type: "symbol",
       }),
     ],
-    adminKeypair
+    adminKeypair,
+    [learnerKeypair]
   );
 
   console.log("Credential minted!");
