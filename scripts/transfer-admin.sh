@@ -116,29 +116,18 @@ transfer_and_verify() {
         transfer_admin \
         --new_admin "$NEW_ADMIN"
 
-    local stored_admin
-
-    if [ "$label" = "learn-token" ]; then
-        # learn-token uses a two-step admin transfer, so we check pending_admin
-        stored_admin=$(read_contract_value "$contract_id" "pending_admin")
-        if [[ "$stored_admin" != *"$NEW_ADMIN"* ]]; then
-            echo "Error: Failed to initiate admin transfer for $label."
-            echo "  expected pending: $NEW_ADMIN"
-            echo "  stored pending:   ${stored_admin:-<unset>}"
-            exit 1
-        fi
-        echo "  verified: $label admin transfer initiated to $NEW_ADMIN"
-    else
-        stored_admin=$(read_contract_value "$contract_id" "admin")
-
-        if [ "$stored_admin" != "$NEW_ADMIN" ]; then
-            echo "Error: Failed to transfer admin for $label."
-            echo "  expected: $NEW_ADMIN"
-            echo "  stored:   ${stored_admin:-<unset>}"
-            exit 1
-        fi
-        echo "  verified: $label admin is now $NEW_ADMIN"
+    # All three contracts (learn-token, credential-nft, progress-tracker) use a
+    # delayed two-step admin transfer: transfer_admin writes a PendingAdminTransfer
+    # and requires the new admin to call accept_admin after the configured delay.
+    local stored_pending
+    stored_pending=$(read_contract_value "$contract_id" "pending_admin")
+    if [[ "$stored_pending" != *"$NEW_ADMIN"* ]]; then
+        echo "Error: Failed to initiate admin transfer for $label."
+        echo "  expected pending: $NEW_ADMIN"
+        echo "  stored pending:   ${stored_pending:-<unset>}"
+        exit 1
     fi
+    echo "  verified: $label two-step admin transfer initiated (pending admin: $NEW_ADMIN)"
 }
 
 transfer_and_verify "progress-tracker" "$PROGRESS_TRACKER_ID"
@@ -146,6 +135,13 @@ transfer_and_verify "learn-token" "$LEARN_TOKEN_ID"
 transfer_and_verify "credential-nft" "$CREDENTIAL_NFT_ID"
 
 echo ""
-echo "=== Admin Transfer Complete ==="
+echo "=== Admin Transfer Initiated (Pending Acceptance) ==="
 echo ""
-echo "All contracts have been updated to the new admin: $NEW_ADMIN"
+echo "Two-step admin transfer has been initiated for all contracts to: $NEW_ADMIN"
+echo ""
+echo "Next Steps (Required to Complete Transfer):"
+echo "  1. Wait for the contract admin-transfer timelock delay to elapse."
+echo "  2. Have the new admin ($NEW_ADMIN) invoke 'accept_admin' on each contract:"
+echo "       - progress-tracker ($PROGRESS_TRACKER_ID)"
+echo "       - learn-token      ($LEARN_TOKEN_ID)"
+echo "       - credential-nft   ($CREDENTIAL_NFT_ID)"
