@@ -264,3 +264,27 @@ pub fn role_revoked(env: &Env, address: &Address, role: &AdminRole) {
     env.events()
         .publish(topics, (Symbol::new(env, role_str),));
 }
+
+/// Emitted when the credential-nft contract is initialized (#746).
+///
+/// Topics: ["contract_initialized", admin]
+/// Data: (admin, progress_tracker, timestamp)
+pub fn contract_initialized(
+    env: &Env,
+    admin: &Address,
+    progress_tracker: &Address,
+    timestamp: u64,
+) {
+    let topics = (Symbol::new(env, "contract_initialized"), admin.clone());
+    env.events()
+        .publish(topics, (admin.clone(), progress_tracker.clone(), timestamp));
+}
+
+/// Emitted when the admin transfer delay timelock is updated (#746).
+///
+/// Topics: ["admin_transfer_delay_set", admin]
+/// Data: (old_delay, new_delay)
+pub fn admin_transfer_delay_set(env: &Env, admin: &Address, old_delay: u64, new_delay: u64) {
+    let topics = (Symbol::new(env, "admin_transfer_delay_set"), admin.clone());
+    env.events().publish(topics, (old_delay, new_delay));
+}
