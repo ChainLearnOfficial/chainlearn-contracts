@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# shellcheck source=scripts/lib/soroban-auth.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/soroban-auth.sh"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # deploy.sh — Deploy ChainLearn contracts to Stellar testnet or mainnet
@@ -89,10 +91,8 @@ fi
 
 # Verify secret key is available (not strictly required if only estimating costs)
 STELLAR_SECRET_KEY="${STELLAR_SECRET_KEY:-${SOROBAN_SECRET_KEY:-}}"
-if [ -z "${STELLAR_SECRET_KEY:-}" ] && [ "$ESTIMATE_ONLY" = false ]; then
-    echo "Error: STELLAR_SECRET_KEY environment variable is not set."
-    echo "Export your Stellar secret key before running this script."
-    exit 1
+if [ "$ESTIMATE_ONLY" = false ]; then
+    setup_soroban_identity || exit 1
 fi
 
 # Verify jq is installed (#59)
@@ -330,7 +330,7 @@ else
     trap 'handle_deployment_failure "learn-token"' ERR
     LEARN_TOKEN_ID=$(soroban contract deploy \
         --wasm "$LEARN_TOKEN_WASM" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}")
@@ -346,7 +346,7 @@ else
     trap 'handle_deployment_failure "credential-nft"' ERR
     CREDENTIAL_NFT_ID=$(soroban contract deploy \
         --wasm "$CREDENTIAL_NFT_WASM" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}")
@@ -362,7 +362,7 @@ else
     trap 'handle_deployment_failure "progress-tracker"' ERR
     PROGRESS_TRACKER_ID=$(soroban contract deploy \
         --wasm "$PROGRESS_TRACKER_WASM" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}")

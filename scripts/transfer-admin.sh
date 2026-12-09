@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# shellcheck source=scripts/lib/soroban-auth.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/soroban-auth.sh"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # transfer-admin.sh — Transfer ChainLearn contracts admin rights to a new address
@@ -47,10 +49,7 @@ else
 fi
 
 # Verify secret key is available
-if [ -z "${STELLAR_SECRET_KEY:-}" ]; then
-    echo "Error: STELLAR_SECRET_KEY environment variable is not set."
-    exit 1
-fi
+setup_soroban_identity || exit 1
 
 # Load deployment info
 DEPLOY_FILE="deployments-${NETWORK}.json"
@@ -95,7 +94,7 @@ read_contract_value() {
     local function_name="$2"
     soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -109,7 +108,7 @@ transfer_and_verify() {
     echo "Transferring admin for $label..."
     soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \

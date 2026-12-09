@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# shellcheck source=scripts/lib/soroban-auth.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/soroban-auth.sh"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # initialize.sh — Initialize ChainLearn contracts after deployment
@@ -35,10 +37,7 @@ else
 fi
 
 # Verify secret key is available
-if [ -z "${STELLAR_SECRET_KEY:-}" ]; then
-    echo "Error: STELLAR_SECRET_KEY environment variable is not set."
-    exit 1
-fi
+setup_soroban_identity || exit 1
 
 # Load deployment info
 DEPLOY_FILE="deployments-${NETWORK}.json"
@@ -66,7 +65,7 @@ for field in "$LEARN_TOKEN_ID" "$CREDENTIAL_NFT_ID" "$PROGRESS_TRACKER_ID"; do
     fi
 done
 
-ADMIN_ADDRESS=$(soroban config identity address default 2>&1) || {
+ADMIN_ADDRESS=$(soroban config identity address "$SOROBAN_SOURCE_IDENTITY" 2>&1) || {
     echo "Error: Failed to resolve default identity."
     echo "Ensure 'soroban keys list' shows a default identity, or set STELLAR_SECRET_KEY."
     echo "Output: $ADMIN_ADDRESS"
@@ -93,7 +92,7 @@ read_contract_value() {
     local function_name="$2"
     soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -126,7 +125,7 @@ assert_progress_tracker_wired() {
 echo "[1/3] Initializing progress-tracker..."
 soroban contract invoke \
     --id "$PROGRESS_TRACKER_ID" \
-    --source "$STELLAR_SECRET_KEY" \
+    --source-account "$SOROBAN_SOURCE_IDENTITY" \
     --rpc-url "$RPC_URL" \
     --network-passphrase "$NETWORK_PASSPHRASE" \
     -- \
@@ -150,7 +149,7 @@ echo "[2/3] Initializing learn-token..."
 LEARN_TOKEN_MAX_SUPPLY="${LEARN_TOKEN_MAX_SUPPLY:-${MAX_SUPPLY:-10000000000000000}}"
 soroban contract invoke \
     --id "$LEARN_TOKEN_ID" \
-    --source "$STELLAR_SECRET_KEY" \
+    --source-account "$SOROBAN_SOURCE_IDENTITY" \
     --rpc-url "$RPC_URL" \
     --network-passphrase "$NETWORK_PASSPHRASE" \
     -- \
@@ -168,7 +167,7 @@ assert_progress_tracker_wired "learn-token" "$LEARN_TOKEN_ID"
 echo "[3/3] Initializing credential-nft..."
 soroban contract invoke \
     --id "$CREDENTIAL_NFT_ID" \
-    --source "$STELLAR_SECRET_KEY" \
+    --source-account "$SOROBAN_SOURCE_IDENTITY" \
     --rpc-url "$RPC_URL" \
     --network-passphrase "$NETWORK_PASSPHRASE" \
     -- \

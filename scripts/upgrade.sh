@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# shellcheck source=scripts/lib/soroban-auth.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/soroban-auth.sh"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # upgrade.sh — Upgrade ChainLearn contracts while preserving state
@@ -105,11 +107,7 @@ else
 fi
 
 # Verify secret key is available
-if [ -z "${STELLAR_SECRET_KEY:-}" ]; then
-    echo "Error: STELLAR_SECRET_KEY environment variable is not set."
-    echo "Export your Stellar secret key before running this script."
-    exit 1
-fi
+setup_soroban_identity || exit 1
 
 # Verify jq is installed
 if ! command -v jq &>/dev/null; then
@@ -199,7 +197,7 @@ install_wasm() {
     local hash
     hash=$(soroban contract install \
         --wasm "$wasm_file" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}")
@@ -218,7 +216,7 @@ upgrade_contract() {
     local current_version
     current_version=$(soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -227,7 +225,7 @@ upgrade_contract() {
 
     soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -238,7 +236,7 @@ upgrade_contract() {
     local new_version
     new_version=$(soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -248,7 +246,7 @@ upgrade_contract() {
     local stored_hash
     stored_hash=$(soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -276,7 +274,7 @@ upgrade_contract_multisig() {
     local current_version
     current_version=$(soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -286,7 +284,7 @@ upgrade_contract_multisig() {
     echo "    [Step 1/2] Initiating upgrade_multisig transaction..."
     soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -300,7 +298,7 @@ upgrade_contract_multisig() {
     local new_version
     new_version=$(soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -310,7 +308,7 @@ upgrade_contract_multisig() {
     local stored_hash
     stored_hash=$(soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -371,7 +369,7 @@ echo "[3/5] Verifying state preservation..."
 if [ "$CONTRACT_FILTER" = "all" ] || [ "$CONTRACT_FILTER" = "learn-token" ]; then
     TOKEN_TRACKER=$(soroban contract invoke \
         --id "$LEARN_TOKEN_ID" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -391,7 +389,7 @@ fi
 if [ "$CONTRACT_FILTER" = "all" ] || [ "$CONTRACT_FILTER" = "credential-nft" ]; then
     CRED_TRACKER=$(soroban contract invoke \
         --id "$CREDENTIAL_NFT_ID" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -411,7 +409,7 @@ fi
 if [ "$CONTRACT_FILTER" = "all" ] || [ "$CONTRACT_FILTER" = "progress-tracker" ]; then
     TRACKER_ADMIN=$(soroban contract invoke \
         --id "$PROGRESS_TRACKER_ID" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source-account "$SOROBAN_SOURCE_IDENTITY" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
