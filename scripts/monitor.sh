@@ -70,7 +70,7 @@ read_contract_value() {
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
-        "$function_name" 2>/dev/null | tr -d '"'
+        "$function_name" 2>/dev/null | tr -d '"' || true
 }
 
 HEALTHY=true
@@ -99,17 +99,20 @@ check_health() {
         echo "  [OK] Admin: $admin"
     fi
 
-    # Pause state check (#605)
-    local paused
-    paused=$(read_contract_value "$contract_id" "is_paused")
-    if [ "$paused" = "true" ]; then
-        echo "  [WARN] Pause state: PAUSED (contract operations are paused)"
-    elif [ "$paused" = "false" ]; then
-        echo "  [OK] Pause state: Unpaused (active)"
-    elif [ -n "$paused" ]; then
-        echo "  [OK] Pause state: $paused"
+    # Pause state check (only learn-token exports is_paused)
+    if [ "$label" = "learn-token" ]; then
+        local paused
+        paused=$(read_contract_value "$contract_id" "is_paused")
+        if [ "$paused" = "true" ]; then
+            echo "  [WARN] Pause state: PAUSED (contract operations are paused)"
+        elif [ "$paused" = "false" ]; then
+            echo "  [OK] Pause state: Unpaused (active)"
+        else
+            echo "  [ERROR] Pause state unreachable!"
+            HEALTHY=false
+        fi
     else
-        echo "  [INFO] Pause state: unpaused"
+        echo "  [INFO] Pause state: not exported by $label"
     fi
 
     # Admin transfer pending check (#605)
@@ -172,7 +175,7 @@ if [ -n "$ADMIN_ADDR" ]; then
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
-        balance --id "$ADMIN_ADDR" 2>/dev/null | tr -d '"')
+        balance --address "$ADMIN_ADDR" 2>/dev/null | tr -d '"' || true)
     
     if [ -z "$ADMIN_BALANCE" ]; then
         echo "  [ERROR] admin balance is unreachable!"
@@ -182,56 +185,40 @@ if [ -n "$ADMIN_ADDR" ]; then
     fi
 fi
 
-# 2. credential-nft metrics (#605)
+# 2. credential-nft metrics
 echo "credential-nft metrics:"
 TOTAL_CREDS=$(read_contract_value "$CREDENTIAL_NFT_ID" "get_total_credentials_count")
 if [ -n "$TOTAL_CREDS" ] && [ "$TOTAL_CREDS" != "null" ]; then
     echo "  [OK] total credentials: $TOTAL_CREDS"
 else
-    TOTAL_CREDS=$(read_contract_value "$CREDENTIAL_NFT_ID" "total_credentials")
-    if [ -n "$TOTAL_CREDS" ] && [ "$TOTAL_CREDS" != "null" ]; then
-        echo "  [OK] total credentials: $TOTAL_CREDS"
-    else
-        echo "  [INFO] total credentials: 0 (or counter uninitialized)"
-    fi
+    echo "  [ERROR] credential-nft get_total_credentials_count is unreachable!"
+    HEALTHY=false
 fi
 
-REVOCATION_COUNT=$(read_contract_value "$CREDENTIAL_NFT_ID" "revocation_count")
-if [ -z "$REVOCATION_COUNT" ]; then
-    REVOCATION_COUNT=$(read_contract_value "$CREDENTIAL_NFT_ID" "get_revocation_count")
-fi
-if [ -n "$REVOCATION_COUNT" ] && [ "$REVOCATION_COUNT" != "null" ]; then
-    echo "  [OK] revocation count: $REVOCATION_COUNT"
+NFT_STORAGE=$(read_contract_value "$CREDENTIAL_NFT_ID" "get_storage_size")
+if [ -n "$NFT_STORAGE" ] && [ "$NFT_STORAGE" != "null" ]; then
+    echo "  [OK] storage size: $NFT_STORAGE"
 else
-    echo "  [INFO] revocation count: 0 (or no batch revocation counter)"
+    echo "  [ERROR] credential-nft get_storage_size is unreachable!"
+    HEALTHY=false
 fi
 
-# 3. progress-tracker metrics (#605)
+# 3. progress-tracker metrics
 echo "progress-tracker metrics:"
-COURSE_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_course_count")
-if [ -z "$COURSE_COUNT" ]; then
-    COURSE_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "course_count")
-fi
-if [ -n "$COURSE_COUNT" ] && [ "$COURSE_COUNT" != "null" ]; then
-    echo "  [OK] course count: $COURSE_COUNT"
+PT_VERSION=$(read_contract_value "$PROGRESS_TRACKER_ID" "contract_version")
+if [ -n "$PT_VERSION" ] && [ "$PT_VERSION" != "null" ]; then
+    echo "  [OK] contract_version: $PT_VERSION"
 else
-    # Check storage size proxy
-    STORAGE_SIZE=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_storage_size")
-    if [ -n "$STORAGE_SIZE" ]; then
-        echo "  [OK] course/storage entries: $STORAGE_SIZE"
-    else
-        echo "  [INFO] course count: tracked on-chain"
-    fi
+    echo "  [ERROR] progress-tracker contract_version is unreachable!"
+    HEALTHY=false
 fi
 
-ENROLLMENT_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_enrollment_count")
-if [ -z "$ENROLLMENT_COUNT" ]; then
-    ENROLLMENT_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "enrollment_count")
-fi
-if [ -n "$ENROLLMENT_COUNT" ] && [ "$ENROLLMENT_COUNT" != "null" ]; then
-    echo "  [OK] enrollment count: $ENROLLMENT_COUNT"
+PT_STORAGE=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_storage_size")
+if [ -n "$PT_STORAGE" ] && [ "$PT_STORAGE" != "null" ]; then
+    echo "  [OK] storage size: $PT_STORAGE"
 else
-    echo "  [INFO] enrollment count: active per-learner"
+    echo "  [ERROR] progress-tracker get_storage_size is unreachable!"
+    HEALTHY=false
 fi
 
 echo ""
