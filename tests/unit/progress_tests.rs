@@ -1,6 +1,6 @@
 //! Unit tests for the progress-tracker contract.
 
-use progress_tracker::{ProgressTracker, ProgressTrackerClient};
+use progress_tracker::{AdminRole, ProgressTracker, ProgressTrackerClient};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
     Address, Env, IntoVal, Symbol, Vec,
@@ -1902,9 +1902,36 @@ mod progress_unit_tests {
     }
 
     #[test]
-    fn test_submit_quiz_score_for_allows_delegate_to_act() {
+    fn test_submit_quiz_score_for_allows_grader_to_act() {
         let env = Env::default();
         let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+        let grader = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+        client.grant_role(&admin, &grader, &AdminRole::Grader);
+
+        client.submit_quiz_score_for(
+            &grader,
+            &learner,
+            &course_id,
+            &Symbol::new(&env, "quiz_1"),
+            &80,
+        );
+
+        let progress = client.get_progress(&learner, &course_id);
+        assert_eq!(progress.quizzes_submitted, 1);
+        assert_eq!(progress.total_quiz_score, 80);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #1)")]
+    fn test_submit_quiz_score_for_rejects_non_grader_caller() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
         let client = ProgressTrackerClient::new(&env, &contract_id);
 
         env.mock_all_auths();
@@ -1921,15 +1948,10 @@ mod progress_unit_tests {
             &Symbol::new(&env, "quiz_1"),
             &80,
         );
-
-        let progress = client.get_progress(&learner, &course_id);
-        assert_eq!(progress.quizzes_submitted, 1);
-        assert_eq!(progress.total_quiz_score, 80);
     }
 
     #[test]
-    #[should_panic(expected = "caller is not the learner or their delegate")]
-    fn test_submit_quiz_score_for_rejects_non_delegate_caller() {
+    fn test_batch_submit_quiz_score_for_allows_grader() {
         let env = Env::default();
         let (admin, contract_id) = setup_contract(&env);
         let client = ProgressTrackerClient::new(&env, &contract_id);
@@ -1937,45 +1959,23 @@ mod progress_unit_tests {
         env.mock_all_auths();
         let course_id = create_test_course(&env, &client);
         let learner = Address::generate(&env);
-        let stranger = Address::generate(&env);
+        let grader = Address::generate(&env);
         client.enroll(&learner, &course_id);
-
-        client.submit_quiz_score_for(
-            &stranger,
-            &learner,
-            &course_id,
-            &Symbol::new(&env, "quiz_1"),
-            &80,
-        );
-    }
-
-    #[test]
-    fn test_batch_submit_quiz_score_for_allows_delegate() {
-        let env = Env::default();
-        let (admin, contract_id) = setup_contract(&env);
-        let client = ProgressTrackerClient::new(&env, &contract_id);
-
-        env.mock_all_auths();
-        let course_id = create_test_course(&env, &client);
-        let learner = Address::generate(&env);
-        let delegate = Address::generate(&env);
-        client.enroll(&learner, &course_id);
-        client.delegate_progress(&learner, &delegate);
+        client.grant_role(&admin, &grader, &AdminRole::Grader);
 
         let mut scores = Vec::new(&env);
         scores.push_back((Symbol::new(&env, "quiz_1"), 80u32));
         scores.push_back((Symbol::new(&env, "quiz_2"), 90u32));
 
-        let submitted =
-            client.batch_submit_quiz_score_for(&delegate, &learner, &course_id, &scores);
+        let submitted = client.batch_submit_quiz_score_for(&grader, &learner, &course_id, &scores);
         assert_eq!(submitted.len(), 2);
     }
 
     #[test]
-    #[should_panic(expected = "caller is not the learner or their delegate")]
-    fn test_batch_submit_quiz_score_for_rejects_non_delegate_caller() {
+    #[should_panic(expected = "Error(Contract, #1)")]
+    fn test_batch_submit_quiz_score_for_rejects_non_grader_caller() {
         let env = Env::default();
-        let (admin, contract_id) = setup_contract(&env);
+        let (_admin, contract_id) = setup_contract(&env);
         let client = ProgressTrackerClient::new(&env, &contract_id);
 
         env.mock_all_auths();
@@ -1990,7 +1990,7 @@ mod progress_unit_tests {
     }
 
     #[test]
-    fn test_retake_quiz_for_allows_delegate_to_act() {
+    fn test_retake_quiz_for_allows_grader_to_act() {
         let env = Env::default();
         let (admin, contract_id) = setup_contract(&env);
         let client = ProgressTrackerClient::new(&env, &contract_id);
@@ -1998,13 +1998,13 @@ mod progress_unit_tests {
         env.mock_all_auths();
         let course_id = create_test_course(&env, &client);
         let learner = Address::generate(&env);
-        let delegate = Address::generate(&env);
+        let grader = Address::generate(&env);
         client.enroll(&learner, &course_id);
         client.submit_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1"), &40);
-        client.delegate_progress(&learner, &delegate);
+        client.grant_role(&admin, &grader, &AdminRole::Grader);
 
         client.retake_quiz_for(
-            &delegate,
+            &grader,
             &learner,
             &course_id,
             &Symbol::new(&env, "quiz_1"),
@@ -2018,10 +2018,10 @@ mod progress_unit_tests {
     }
 
     #[test]
-    #[should_panic(expected = "caller is not the learner or their delegate")]
-    fn test_retake_quiz_for_rejects_non_delegate_caller() {
+    #[should_panic(expected = "Error(Contract, #1)")]
+    fn test_retake_quiz_for_rejects_non_grader_caller() {
         let env = Env::default();
-        let (admin, contract_id) = setup_contract(&env);
+        let (_admin, contract_id) = setup_contract(&env);
         let client = ProgressTrackerClient::new(&env, &contract_id);
 
         env.mock_all_auths();
@@ -2052,10 +2052,12 @@ mod progress_unit_tests {
         let direct_learner = Address::generate(&env);
         let delegated_learner = Address::generate(&env);
         let delegate = Address::generate(&env);
+        let grader = Address::generate(&env);
 
         client.enroll(&direct_learner, &course_id);
         client.enroll(&delegated_learner, &course_id);
         client.delegate_progress(&delegated_learner, &delegate);
+        client.grant_role(&admin, &grader, &AdminRole::Grader);
 
         client.complete_module(&direct_learner, &course_id, &Symbol::new(&env, "mod_1"));
         client.submit_quiz_score(
@@ -2072,7 +2074,7 @@ mod progress_unit_tests {
             &Symbol::new(&env, "mod_1"),
         );
         client.submit_quiz_score_for(
-            &delegate,
+            &grader,
             &delegated_learner,
             &course_id,
             &Symbol::new(&env, "quiz_1"),
@@ -2527,7 +2529,7 @@ mod progress_unit_tests {
 
         client.pause(&admin);
 
-        let caller = learner.clone();
+        let caller = admin.clone();
         assert!(client
             .try_retake_quiz_for(
                 &caller,
@@ -2567,12 +2569,7 @@ mod progress_unit_tests {
         client.delegate_progress(&learner, &delegate);
         client.revoke_delegation(&learner);
 
-        let result = client.try_retake_quiz_for(
-            &delegate,
-            &learner,
-            &course_id,
-            &quiz_id,
-            &80,
-        );
+        let result = client.try_retake_quiz_for(&delegate, &learner, &course_id, &quiz_id, &80);
         assert!(result.is_err());
-    }}
+    }
+}

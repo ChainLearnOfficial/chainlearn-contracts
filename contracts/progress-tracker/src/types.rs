@@ -197,6 +197,7 @@ pub enum AdminRole {
     Admin,
     Minter,
     Pauser,
+    /// Authorized to submit and update quiz scores for learners.
     Grader,
 }
 

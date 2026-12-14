@@ -594,10 +594,10 @@ impl ProgressTracker {
         }
     }
 
-    /// Submit a quiz score for a learner.
+    /// Submit a quiz score for a learner. Contract admin only.
     ///
     /// # Arguments
-    /// * `learner` - The learner address (must authorize)
+    /// * `learner` - The learner address receiving the score
     /// * `course_id` - The course the quiz belongs to
     /// * `quiz_id` - The quiz identifier
     /// * `score` - The score achieved (0-100)
@@ -681,7 +681,7 @@ impl ProgressTracker {
     /// any) were skipped.
     ///
     /// # Arguments
-    /// * `learner` - The learner address (must authorize)
+    /// * `learner` - The learner address receiving the scores
     /// * `course_id` - The course the quizzes belong to
     /// * `quiz_scores` - `(quiz_id, score)` pairs to submit
     ///
@@ -861,7 +861,7 @@ impl ProgressTracker {
     /// nobody can replay an old submission to undo an improvement.
     ///
     /// # Arguments
-    /// * `learner` - The learner address (must authorize)
+    /// * `learner` - The learner address receiving the retake score
     /// * `course_id` - The course the quiz belongs to
     /// * `quiz_id` - The quiz being retaken
     /// * `new_score` - The improved score (0-100, strictly greater than the
@@ -2045,14 +2045,14 @@ impl ProgressTracker {
 
     /// Delegate progress tracking for `learner` to `delegate`. Learner only.
     ///
-    /// Once delegated, `delegate` may call the state-changing progress
-    /// functions (`complete_module`, `batch_complete_module`,
-    /// `submit_quiz_score`, `batch_submit_quiz_score`, `retake_quiz`) on
-    /// `learner`'s behalf, authorizing with their own key instead of the
-    /// learner's. This does not extend to enrollment (`enroll`) or to admin
-    /// actions -- it is scoped to reporting progress a learner has already
-    /// made, e.g. via a wallet-less companion app or an LMS integration
-    /// acting for the learner.
+    /// Once delegated, `delegate` may call module completion functions
+    /// (`complete_module_for`, `batch_complete_module_for`) on `learner`'s
+    /// behalf, authorizing with their own key instead of the learner's. This
+    /// does not extend to enrollment (`enroll`), quiz score attestation
+    /// (which requires `AdminRole::Grader` or admin authority), or admin
+    /// actions -- it is scoped to reporting module progress a learner has
+    /// already made, e.g. via a wallet-less companion app or an LMS
+    /// integration acting for the learner.
     ///
     /// Calling this again while a delegation is already active replaces it
     /// with the new delegate.
@@ -2153,8 +2153,10 @@ impl ProgressTracker {
         }
     }
 
-    /// Require authorization from the contract admin for score-recording
-    /// entrypoints that do not take an explicit grader `caller` argument.
+    /// Require authorization from the primary contract admin (`ProgressTrackerDataKey::Admin`)
+    /// for legacy score-recording entrypoints that do not take an explicit grader `caller`
+    /// argument. The `*_for` entrypoints use [`Self::require_grader`] instead, which accepts
+    /// any address holding `AdminRole::Grader` (including `AdminRole::Admin` via `has_role`).
     fn require_admin_auth(env: &Env) {
         let admin: Address = env
             .storage()
@@ -2288,11 +2290,11 @@ impl ProgressTracker {
     /// Submit a quiz score for `learner`, authorized by `caller` (#222).
     ///
     /// Identical to [`Self::submit_quiz_score`] except that the authorizing
-    /// party is passed explicitly as `caller` and may be either `learner`
-    /// or `learner`'s currently delegated address.
+    /// party is passed explicitly as `caller` and must hold `AdminRole::Grader`
+    /// (or `AdminRole::Admin` / primary admin).
     ///
     /// # Arguments
-    /// * `caller` - The authorizing address: `learner` or their delegate
+    /// * `caller` - The authorizing grader address (must hold `AdminRole::Grader` or `AdminRole::Admin`)
     /// * `learner` - The learner whose progress this updates
     /// * `course_id` - The course the quiz belongs to
     /// * `quiz_id` - The quiz identifier
@@ -2344,13 +2346,13 @@ impl ProgressTracker {
     /// Batch-submit quiz scores for `learner`, authorized by `caller` (#222).
     ///
     /// Identical to [`Self::batch_submit_quiz_score`] except that the
-    /// authorizing party is passed explicitly as `caller` and may be either
-    /// `learner` or `learner`'s currently delegated address. Same
+    /// authorizing party is passed explicitly as `caller` and must hold
+    /// `AdminRole::Grader` (or `AdminRole::Admin` / primary admin). Same
     /// independent-processing semantics as `batch_submit_quiz_score`: an
     /// invalid entry is skipped rather than aborting the batch.
     ///
     /// # Arguments
-    /// * `caller` - The authorizing address: `learner` or their delegate
+    /// * `caller` - The authorizing grader address (must hold `AdminRole::Grader` or `AdminRole::Admin`)
     /// * `learner` - The learner whose progress this updates
     /// * `course_id` - The course the quizzes belong to
     /// * `quiz_scores` - `(quiz_id, score)` pairs to submit
@@ -2411,11 +2413,11 @@ impl ProgressTracker {
     /// Retake a quiz for `learner`, authorized by `caller` (#222).
     ///
     /// Identical to [`Self::retake_quiz`] except that the authorizing party
-    /// is passed explicitly as `caller` and may be either `learner` or
-    /// `learner`'s currently delegated address.
+    /// is passed explicitly as `caller` and must hold `AdminRole::Grader`
+    /// (or `AdminRole::Admin` / primary admin).
     ///
     /// # Arguments
-    /// * `caller` - The authorizing address: `learner` or their delegate
+    /// * `caller` - The authorizing grader address (must hold `AdminRole::Grader` or `AdminRole::Admin`)
     /// * `learner` - The learner whose progress this updates
     /// * `course_id` - The course the quiz belongs to
     /// * `quiz_id` - The quiz being retaken
@@ -5328,6 +5330,7 @@ mod tests {
         assert!(client.has_role(&admin, &AdminRole::Admin));
         assert!(client.has_role(&admin, &AdminRole::Minter));
         assert!(client.has_role(&admin, &AdminRole::Pauser));
+        assert!(client.has_role(&admin, &AdminRole::Grader));
     }
 
     #[test]
