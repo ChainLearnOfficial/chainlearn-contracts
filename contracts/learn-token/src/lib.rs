@@ -4004,6 +4004,188 @@ mod tests {
         assert_eq!(prop.winning_choice, 1);
     }
 
+    // ── Issue #632: get_proposal edge cases ──────────────────────────────────
+
+    #[test]
+    fn test_get_proposal_returns_none_for_nonexistent_proposal() {
+        let env = Env::default();
+        let (_admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        assert_eq!(client.get_proposal(&999), None);
+    }
+
+    #[test]
+    fn test_get_proposal_state_before_voting() {
+        let env = Env::default();
+        let (admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let voter1 = Address::generate(&env);
+        env.mock_all_auths();
+        client.mint(&admin, &voter1, &100);
+
+        env.ledger().with_mut(|li| li.sequence_number = 99);
+        let snapshot_ledger = env.ledger().sequence();
+        client.snapshot(&snapshot_ledger);
+        client.record_balance_snapshot(&voter1, &snapshot_ledger);
+        env.ledger().with_mut(|li| li.sequence_number = 100);
+
+        let prop_id = client.create_proposal(
+            &SorobanString::from_str(&env, "Before Voting"),
+            &2,
+            &1_000u64,
+            &2_000u64,
+            &snapshot_ledger,
+        );
+
+        let prop = client.get_proposal(&prop_id).unwrap();
+        assert!(!prop.executed);
+        assert_eq!(prop.winning_choice, u32::MAX);
+        assert_eq!(prop.vote_totals.get(0).unwrap(), 0);
+        assert_eq!(prop.vote_totals.get(1).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_get_proposal_state_after_voting_before_execution() {
+        let env = Env::default();
+        let (admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let voter1 = Address::generate(&env);
+        let voter2 = Address::generate(&env);
+        env.mock_all_auths();
+        client.mint(&admin, &voter1, &100);
+        client.mint(&admin, &voter2, &200);
+
+        env.ledger().with_mut(|li| li.sequence_number = 99);
+        let snapshot_ledger = env.ledger().sequence();
+        client.snapshot(&snapshot_ledger);
+        client.record_balance_snapshot(&voter1, &snapshot_ledger);
+        client.record_balance_snapshot(&voter2, &snapshot_ledger);
+        env.ledger().with_mut(|li| li.sequence_number = 100);
+
+        let prop_id = client.create_proposal(
+            &SorobanString::from_str(&env, "After Voting"),
+            &2,
+            &1_000u64,
+            &2_000u64,
+            &snapshot_ledger,
+        );
+
+        env.ledger().with_mut(|li| li.timestamp = 1_500);
+        client.vote(&voter1, &prop_id, &0);
+        client.vote(&voter2, &prop_id, &1);
+
+        let prop = client.get_proposal(&prop_id).unwrap();
+        assert!(!prop.executed);
+        assert_eq!(prop.winning_choice, u32::MAX);
+        assert_eq!(prop.vote_totals.get(0).unwrap(), 100);
+        assert_eq!(prop.vote_totals.get(1).unwrap(), 200);
+    }
+
+    #[test]
+    fn test_get_proposal_state_after_execution() {
+        let env = Env::default();
+        let (admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let voter1 = Address::generate(&env);
+        let voter2 = Address::generate(&env);
+        env.mock_all_auths();
+        client.mint(&admin, &voter1, &100);
+        client.mint(&admin, &voter2, &200);
+
+        env.ledger().with_mut(|li| li.sequence_number = 99);
+        let snapshot_ledger = env.ledger().sequence();
+        client.snapshot(&snapshot_ledger);
+        client.record_balance_snapshot(&voter1, &snapshot_ledger);
+        client.record_balance_snapshot(&voter2, &snapshot_ledger);
+        env.ledger().with_mut(|li| li.sequence_number = 100);
+
+        let prop_id = client.create_proposal(
+            &SorobanString::from_str(&env, "After Execution"),
+            &2,
+            &1_000u64,
+            &2_000u64,
+            &snapshot_ledger,
+        );
+
+        env.ledger().with_mut(|li| li.timestamp = 1_500);
+        client.vote(&voter1, &prop_id, &0);
+        client.vote(&voter2, &prop_id, &1);
+
+        env.ledger().with_mut(|li| li.timestamp = 2_500);
+        client.execute_proposal(&prop_id);
+
+        let prop = client.get_proposal(&prop_id).unwrap();
+        assert!(prop.executed);
+        assert_eq!(prop.winning_choice, 1);
+        assert_eq!(prop.vote_totals.get(0).unwrap(), 100);
+        assert_eq!(prop.vote_totals.get(1).unwrap(), 200);
+    }
+
+    // ── Issue #633: permit_nonce direct tests ────────────────────────────────
+
+    #[test]
+    fn test_permit_nonce_is_zero_for_address_with_no_prior_permits() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+        assert_eq!(client.permit_nonce(&owner), 0);
+    }
+
+    #[test]
+    fn test_permit_nonce_is_correct_after_one_permit() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+        let spender = Address::generate(&env);
+        env.mock_all_auths();
+
+        let exp = env.ledger().sequence() + 100;
+        client.permit(&owner, &spender, &500, &exp, &0);
+
+        assert_eq!(client.permit_nonce(&owner), 1);
+    }
+
+    #[test]
+    fn test_permit_nonce_increments_after_each_permit() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+        let spender = Address::generate(&env);
+        env.mock_all_auths();
+
+        let exp = env.ledger().sequence() + 100;
+        for expected_nonce in 0..3u64 {
+            assert_eq!(client.permit_nonce(&owner), expected_nonce);
+            client.permit(&owner, &spender, &100, &exp, &expected_nonce);
+        }
+        assert_eq!(client.permit_nonce(&owner), 3);
+    }
+
+    #[test]
+    fn test_permit_nonce_is_read_only() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+
+        // Calling it repeatedly, with no auth mocked, must not mutate state
+        // or require authorization, since it is a read-only query.
+        assert_eq!(client.permit_nonce(&owner), 0);
+        assert_eq!(client.permit_nonce(&owner), 0);
+        assert_eq!(client.permit_nonce(&owner), 0);
+    }
+
     // ── Issue #254: storage size tracking ─────────────────────────────────
 
     #[test]
