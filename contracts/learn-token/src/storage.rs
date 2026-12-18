@@ -559,8 +559,12 @@ pub fn reduce_allowance(env: &Env, owner: &Address, spender: &Address, spend: i1
 /// Extend a temporary allowance entry's TTL so it survives at least until its
 /// `expiration_ledger`, since `set()` on temporary storage does not by itself
 /// guarantee the entry lives past the current ledger.
+const MAX_ALLOWANCE_TTL: u32 = 5_184_000;
+
 fn extend_allowance_ttl(env: &Env, data_key: &TokenDataKey, expiration_ledger: u32) {
-    let ttl = expiration_ledger.saturating_sub(env.ledger().sequence());
+    let ttl = expiration_ledger
+        .saturating_sub(env.ledger().sequence())
+        .min(MAX_ALLOWANCE_TTL);
     if ttl > 0 {
         env.storage().temporary().extend_ttl(data_key, ttl, ttl);
     }
