@@ -1830,12 +1830,24 @@ impl LearnToken {
         let vested_amount = if elapsed >= schedule.duration_seconds {
             schedule.total_amount
         } else {
-            // Linear vesting: (elapsed / duration) * total
-            ((elapsed as i128) * schedule.total_amount) / (schedule.duration_seconds as i128)
+            let elapsed_i128 = elapsed as i128;
+            let duration_i128 = schedule.duration_seconds as i128;
+            match elapsed_i128.checked_mul(schedule.total_amount) {
+                Some(product) => product / duration_i128,
+                None => {
+                    let q = schedule.total_amount / duration_i128;
+                    let r = schedule.total_amount % duration_i128;
+                    let q_part = q.checked_mul(elapsed_i128).ok_or(ContractError::Overflow)?;
+                    let r_part = r.checked_mul(elapsed_i128).map_or(0, |v| v / duration_i128);
+                    q_part.checked_add(r_part).ok_or(ContractError::Overflow)?
+                }
+            }
         };
 
         let already_claimed = storage::get_vesting_claimed(&env, &beneficiary);
-        let claimable = vested_amount - already_claimed;
+        let claimable = vested_amount
+            .checked_sub(already_claimed)
+            .ok_or(ContractError::Overflow)?;
 
         if claimable <= 0 {
             return Err(ContractError::NegativeAmount); // no tokens available to claim
@@ -1844,14 +1856,16 @@ impl LearnToken {
         // Check max_supply before minting
         let current_supply = storage::get_total_supply(&env);
         let max_supply = storage::get_max_supply(&env);
-        if current_supply
+        let new_supply = current_supply
             .checked_add(claimable)
-            .map_or(true, |s| s > max_supply)
-        {
+            .ok_or(ContractError::MaxSupplyExceeded)?;
+        if new_supply > max_supply {
             return Err(ContractError::MaxSupplyExceeded);
         }
 
-        let new_claimed = already_claimed + claimable;
+        let new_claimed = already_claimed
+            .checked_add(claimable)
+            .ok_or(ContractError::Overflow)?;
         storage::set_vesting_claimed(&env, &beneficiary, new_claimed);
 
         // Mark exhausted when fully claimed
@@ -1863,8 +1877,11 @@ impl LearnToken {
         }
 
         let current_balance = storage::get_balance(&env, &beneficiary);
-        storage::set_balance(&env, &beneficiary, current_balance + claimable);
-        storage::set_total_supply(&env, current_supply + claimable);
+        let new_balance = current_balance
+            .checked_add(claimable)
+            .ok_or(ContractError::Overflow)?;
+        storage::set_balance(&env, &beneficiary, new_balance);
+        storage::set_total_supply(&env, new_supply);
         storage::add_total_minted_to(&env, &beneficiary, claimable);
 
         events::vesting_claimed(&env, &beneficiary, claimable, new_claimed);
