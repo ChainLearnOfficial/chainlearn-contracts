@@ -445,7 +445,6 @@ impl CredentialNft {
     /// # Arguments
     /// * `credential_id` - The credential to revoke
     pub fn revoke_credential(env: Env, credential_id: u64) -> Result<(), ContractError> {
-        Self::ensure_not_paused(&env)?;
         verify::revoke_credential(&env, credential_id)
     }
 
@@ -459,7 +458,6 @@ impl CredentialNft {
         credential_id: u64,
         reason: Symbol,
     ) -> Result<(), ContractError> {
-        Self::ensure_not_paused(&env)?;
         verify::revoke_credential_with_reason(&env, credential_id, reason)
     }
 
@@ -846,7 +844,6 @@ impl CredentialNft {
         caller: Address,
         new_wasm_hash: BytesN<32>,
     ) -> Result<(), ContractError> {
-        Self::ensure_not_paused(&env)?;
         caller.require_auth();
         if !metadata::has_role(&env, &caller, &AdminRole::Admin) {
             return Err(ContractError::NotAuthorized);
