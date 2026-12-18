@@ -4338,6 +4338,25 @@ mod tests {
     }
 
     #[test]
+    fn test_storage_size_tracks_pending_admin_clear() {
+        let env = Env::default();
+        let (_admin, lt_id, _pt_id) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_id);
+
+        env.mock_all_auths();
+        let new_admin = Address::generate(&env);
+        let before = client.get_storage_size();
+
+        client.transfer_admin(&new_admin);
+        assert_eq!(client.get_storage_size(), before + 1);
+        assert!(client.pending_admin().is_some());
+
+        client.cancel_admin_transfer();
+        assert!(client.pending_admin().is_none());
+        assert_eq!(client.get_storage_size(), before);
+    }
+
+    #[test]
     fn test_storage_size_tracks_vesting_schedule_once_across_full_lifecycle() {
         let env = Env::default();
         let (admin, lt_id, _pt_id) = setup(&env);

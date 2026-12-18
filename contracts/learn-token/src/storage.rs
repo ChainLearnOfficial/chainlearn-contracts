@@ -301,9 +301,12 @@ pub const TRANSFER_RESTRICTION_DELAY_SECONDS: u64 = 172_800;
 
 /// Store the in-flight pending admin transfer.
 pub fn set_pending_admin(env: &Env, pending: &PendingAdminTransfer) {
-    env.storage()
-        .persistent()
-        .set(&TokenDataKey::PendingAdmin, pending);
+    let key = TokenDataKey::PendingAdmin;
+    let is_new = !env.storage().persistent().has(&key);
+    env.storage().persistent().set(&key, pending);
+    if is_new {
+        track_entry_created(env);
+    }
 }
 
 /// Retrieve the in-flight pending admin transfer, if any.
@@ -313,9 +316,12 @@ pub fn get_pending_admin(env: &Env) -> Option<PendingAdminTransfer> {
 
 /// Clear the in-flight pending admin transfer (accepted or cancelled).
 pub fn clear_pending_admin(env: &Env) {
-    env.storage()
-        .persistent()
-        .remove(&TokenDataKey::PendingAdmin);
+    let key = TokenDataKey::PendingAdmin;
+    let existed = env.storage().persistent().has(&key);
+    env.storage().persistent().remove(&key);
+    if existed {
+        track_entry_removed(env);
+    }
 }
 
 /// Set the configurable admin-transfer delay, in seconds.
