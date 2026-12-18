@@ -637,6 +637,7 @@ impl LearnToken {
         amount: i128,
         expiration_ledger: u32,
     ) -> Result<(), ContractError> {
+        Self::ensure_not_paused(&env)?;
         owner.require_auth();
 
         if amount < 0 {
@@ -1661,6 +1662,7 @@ impl LearnToken {
         spender: Address,
         decrease_amount: i128,
     ) -> Result<(), ContractError> {
+        Self::ensure_not_paused(&env)?;
         owner.require_auth();
 
         if decrease_amount < 0 {
@@ -1713,6 +1715,7 @@ impl LearnToken {
         expiration_ledger: u32,
         nonce: u64,
     ) -> Result<(), ContractError> {
+        Self::ensure_not_paused(&env)?;
         owner.require_auth();
 
         if amount < 0 {
