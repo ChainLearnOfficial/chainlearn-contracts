@@ -1298,8 +1298,8 @@ impl LearnToken {
     ///
     /// State is preserved across the upgrade by construction: Soroban
     /// upgrades replace only the executable code at this contract's
-    /// address, not its storage, so every balance, allowance, and other
-    /// persistent/temporary entry survives untouched. The new wasm is
+    /// address, not its storage, so live persistent/temporary entries
+    /// survive while their TTL has not lapsed into archival. The new wasm is
     /// expected to have already been uploaded to the network (e.g. via
     /// `soroban contract install`) before this is called with its hash.
     ///
@@ -5116,5 +5116,22 @@ mod tests {
 
         assert_eq!(client.execute_proposal(&proposal_id), 0);
         assert_eq!(client.get_proposal(&proposal_id).unwrap().winning_choice, 0);
+    }
+
+    #[test]
+    fn test_set_balance_extends_balance_ttl() {
+        let env = Env::default();
+        let (_admin, contract_id, _tracker) = setup_contract(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let holder = Address::generate(&env);
+        client.mint(&holder, &1_000);
+        let ttl = env.as_contract(&contract_id, || {
+            env.storage()
+                .persistent()
+                .get_ttl(&TokenDataKey::Balance(holder.clone()))
+        });
+        assert!(ttl >= chainlearn_shared::PERSISTENT_TTL_THRESHOLD);
     }
 }
