@@ -2575,4 +2575,22 @@ mod progress_unit_tests {
             &80,
         );
         assert!(result.is_err());
-    }}
+    }
+
+    #[test]
+    fn test_get_learner_courses_retains_archived_enrolled_course() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+        client.archive_course(&admin, &course_id);
+
+        let courses = client.get_learner_courses(&learner);
+        assert_eq!(courses.len(), 1);
+        assert_eq!(courses.get(0).unwrap(), course_id);
+    }
+}
