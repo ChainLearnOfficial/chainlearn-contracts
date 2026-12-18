@@ -5460,4 +5460,29 @@ mod tests {
         let progress = client.get_progress(&learner, &course_id).unwrap();
         assert_eq!(progress.completed_modules.len(), 3);
     }
+
+    #[test]
+    fn test_concurrent_five_enrollments_courses_and_stats() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let names = ["c1", "c2", "c3", "c4", "c5"];
+        for name in names {
+            let cid = Symbol::new(&env, name);
+            client.create_course(&admin, &cid, &2u32, &70u32);
+            client.enroll(&learner, &cid);
+        }
+
+        let courses = client.get_learner_courses(&learner);
+        assert_eq!(courses.len(), 5);
+
+        client.complete_module(&learner, &Symbol::new(&env, "c1"), &0u32);
+        client.complete_module(&learner, &Symbol::new(&env, "c2"), &0u32);
+        let stats = client.get_learner_stats(&learner);
+        assert_eq!(stats.enrolled_courses, 5);
+        assert_eq!(stats.total_modules_completed, 2);
+    }
 }
