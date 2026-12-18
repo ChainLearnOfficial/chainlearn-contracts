@@ -189,7 +189,7 @@ impl LearnToken {
                 // ledger so one user's transfer doesn't block all others.
                 if let Some(last_ledger) = storage::get_last_transfer_ledger(env, from) {
                     let current = env.ledger().sequence();
-                    if current < last_ledger + cooldown_ledgers {
+                    if current < last_ledger.saturating_add(cooldown_ledgers) {
                         // cooldown period still active (mapped to ContractPaused)
                         return Err(ContractError::ContractPaused);
                     }

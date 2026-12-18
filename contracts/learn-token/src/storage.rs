@@ -740,11 +740,11 @@ pub fn remove_from_whitelist(env: &Env, address: &Address) {
 /// collected by the network.
 pub fn set_last_transfer_ledger(env: &Env, sender: &Address, ledger: u32) {
     let key = TokenDataKey::LastTransfer(sender.clone());
-    // Keep the entry alive for at least as long as the cooldown could be
-    // checked.  We use a generous TTL (7 days ≈ 100_800 ledgers at 6s/ledger)
-    // so a sender cannot bypass the cooldown simply by waiting for the entry
-    // to expire.
-    let ttl: u32 = 100_800;
+    let configured = match get_transfer_restriction(env) {
+        TransferRestriction::Cooldown(cooldown_ledgers) => cooldown_ledgers,
+        _ => 100_800,
+    };
+    let ttl: u32 = configured.max(100_800).min(MAX_ALLOWANCE_TTL);
     env.storage().temporary().set(&key, &ledger);
     env.storage().temporary().extend_ttl(&key, ttl, ttl);
 }
