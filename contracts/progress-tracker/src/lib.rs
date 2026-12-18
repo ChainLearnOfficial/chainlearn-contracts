@@ -3628,6 +3628,36 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "prerequisite not completed")]
+    fn test_enroll_rejects_course_with_nonexistent_prerequisite() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let advanced = create_test_course(&env, &client);
+
+        // set_prerequisites validates that every prerequisite course exists,
+        // so a nonexistent one can't be set through the public API (#636).
+        // Write the bogus prerequisite directly into storage to exercise
+        // enrollment's own defensive check.
+        let mut course = client.get_course(&advanced);
+        course
+            .prerequisites
+            .push_back(Symbol::new(&env, "ghost_course"));
+        env.as_contract(&contract_id, || {
+            types::write_entry(
+                &env,
+                &ProgressTrackerDataKey::Course(advanced.clone()),
+                &course,
+            );
+        });
+
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &advanced);
+    }
+
+    #[test]
     fn test_enroll_unaffected_when_course_has_no_prerequisites() {
         let env = Env::default();
         let (admin, contract_id) = setup_contract(&env);
@@ -3641,6 +3671,96 @@ mod tests {
         assert_eq!(
             client.get_progress(&learner, &course_id).overall_progress,
             0
+        );
+    }
+
+    // ── Course archiving edge cases (#637) ────────────────────────────────
+
+    #[test]
+    #[should_panic(expected = "course already archived")]
+    fn test_archiving_already_archived_course_panics() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+
+        client.archive_course(&course_id);
+        client.archive_course(&course_id);
+    }
+
+    #[test]
+    #[should_panic(expected = "course is archived")]
+    fn test_enrolling_in_archived_course_panics() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        client.archive_course(&course_id);
+
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+    }
+
+    #[test]
+    fn test_completing_modules_in_archived_course_still_works() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+
+        // Enroll before the course is archived.
+        client.enroll(&learner, &course_id);
+        client.archive_course(&course_id);
+
+        // Existing progress is preserved: module completion still works for
+        // an already-enrolled learner even after the course is archived.
+        client.complete_module(&learner, &course_id, &Symbol::new(&env, "mod_1"));
+        assert!(client.get_progress(&learner, &course_id).overall_progress > 0);
+    }
+
+    #[test]
+    fn test_submitting_quiz_scores_in_archived_course_still_works() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+
+        client.enroll(&learner, &course_id);
+        client.archive_course(&course_id);
+
+        client.submit_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1"), &90);
+        assert_eq!(
+            client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1")),
+            90
+        );
+    }
+
+    #[test]
+    fn test_archive_course_emits_course_archived_event() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+
+        client.archive_course(&course_id);
+
+        let events = env.events().all();
+        let (_, topics, _) = events.last().unwrap();
+        assert_eq!(
+            topics,
+            (Symbol::new(&env, "course_archived"), course_id).into_val(&env)
         );
     }
 
