@@ -195,7 +195,7 @@ fi
 install_wasm() {
     local wasm_file="$1"
     local label="$2"
-    echo "  Installing $label WASM..."
+    echo "  Installing $label WASM..." >&2
     local hash
     hash=$(soroban contract install \
         --wasm "$wasm_file" \
@@ -203,7 +203,7 @@ install_wasm() {
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}")
-    echo "    WASM hash: $hash"
+    echo "    WASM hash: $hash" >&2
     echo "$hash"
 }
 
