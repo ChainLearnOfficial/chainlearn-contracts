@@ -260,6 +260,32 @@ mod progress_tracker_events {
             ]
         );
     }
+
+    #[test]
+    fn test_set_course_content_hash_emits_content_hash_set_event() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let course_id = create_course(&env, &client);
+        let content_hash = Symbol::new(&env, "abc123");
+        client.set_course_content_hash(&course_id, &content_hash);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "content_hash_set"), course_id).into_val(&env),
+                    (content_hash,).into_val(&env),
+                )
+            ]
+        );
+    }
 }
 
 // ── Learn Token Events ──────────────────────────────────────────────────────
