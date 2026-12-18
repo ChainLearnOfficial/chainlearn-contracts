@@ -898,6 +898,11 @@ impl ProgressTracker {
     /// storage reads/writes (a retake only ever touches one quiz, so unlike
     /// the batch helpers there is no benefit to hoisting `course`/`progress`
     /// loads out to a caller) and the same events `retake_quiz` always had.
+    ///
+    /// Note on credential score divergence (intentional): `CredentialNft`
+    /// snapshots `get_course_score` at mint time as an immutable record, while
+    /// `retake_quiz` remains raise-only on the progress tracker so learners can
+    /// still improve their tracked mastery after minting.
     fn retake_quiz_in_place(
         env: &Env,
         learner: &Address,
@@ -5436,5 +5441,27 @@ mod tests {
         // sub_admin can now grant Pauser to another address
         client.grant_role(&sub_admin, &pauser, &AdminRole::Pauser);
         assert!(client.has_role(&pauser, &AdminRole::Pauser));
+    }
+
+    #[test]
+    fn test_retake_quiz_after_mint_snapshot_semantics() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let course = Symbol::new(&env, "RUST101");
+        let quiz = Symbol::new(&env, "Q1");
+        let learner = Address::generate(&env);
+        client.create_course(&admin, &course, &100, &1);
+        client.enroll(&learner, &course);
+        client.submit_quiz_score(&learner, &course, &quiz, &80);
+        let minted_snapshot_score = client.get_course_score(&learner, &course);
+        assert_eq!(minted_snapshot_score, 80);
+
+        // Retake raises tracker score while the minted snapshot remains 80
+        client.retake_quiz(&learner, &course, &quiz, &95);
+        assert_eq!(client.get_course_score(&learner, &course), 95);
+        assert_eq!(minted_snapshot_score, 80);
     }
 }
