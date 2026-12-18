@@ -775,7 +775,18 @@ impl CredentialNft {
 
         // Check if credential exists for learner & course, or verify eligibility
         let dup_key = CredentialDataKey::CourseCredential(learner.clone(), course_id.clone());
-        if !env.storage().persistent().has(&dup_key) {
+        if let Some(cred_id) = env.storage().persistent().get::<_, u64>(&dup_key) {
+            let cred_key = CredentialDataKey::Credential(cred_id);
+            if let Some(info) = env
+                .storage()
+                .persistent()
+                .get::<_, CredentialInfo>(&cred_key)
+            {
+                if info.revoked {
+                    return Err(ContractError::NotFound);
+                }
+            }
+        } else {
             let progress_tracker: Address = env
                 .storage()
                 .persistent()
@@ -809,19 +820,6 @@ impl CredentialNft {
         };
         let cert_uri = Symbol::new(&env, uri_str);
         metadata::write_entry(&env, &cert_key, &cert_uri);
-
-        // If credential already minted, update metadata_uri in CredentialInfo
-        if let Some(cred_id) = env.storage().persistent().get::<_, u64>(&dup_key) {
-            let cred_key = CredentialDataKey::Credential(cred_id);
-            if let Some(mut info) = env
-                .storage()
-                .persistent()
-                .get::<_, CredentialInfo>(&cred_key)
-            {
-                info.metadata_uri = cert_uri.clone();
-                metadata::write_entry(&env, &cred_key, &info);
-            }
-        }
 
         events::certificate_generated(&env, &learner, &course_id, &cert_uri);
 
@@ -2916,5 +2914,31 @@ mod tests {
         assert!(client
             .try_revoke_role(&nobody, &AdminRole::Minter, &minter)
             .is_err());
+    }
+
+    #[test]
+    fn test_generate_certificate_preserves_metadata_uri_and_rejects_revoked() {
+        let env = Env::default();
+        let (admin, contract_id, tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        let tracker = ProgressTrackerClient::new(&env, &tracker_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let course = Symbol::new(&env, "RUST101");
+        let original_uri = Symbol::new(&env, "ipfs_orig");
+        let cred_id = client.mint_credential(&admin, &learner, &course, &original_uri);
+        assert_eq!(client.get_credential(&cred_id).metadata_uri, original_uri);
+
+        let _ = tracker;
+        let cert_uri = client.generate_certificate(&learner, &course);
+        assert_ne!(cert_uri, original_uri);
+        assert_eq!(client.get_credential(&cred_id).metadata_uri, original_uri);
+
+        client.revoke_credential(&cred_id);
+        let learner2 = Address::generate(&env);
+        let cred_id2 = client.mint_credential(&admin, &learner2, &course, &original_uri);
+        client.revoke_credential(&cred_id2);
+        assert!(client.try_generate_certificate(&learner2, &course).is_err());
     }
 }
