@@ -552,6 +552,116 @@ mod learn_token_events {
             ]
         );
     }
+
+    #[test]
+    fn test_snapshot_emits_snapshot_created_event() {
+        let env = Env::default();
+        let (_admin, contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let ledger_height = 42u32;
+        env.ledger()
+            .with_mut(|li| li.sequence_number = ledger_height);
+        client.snapshot(&ledger_height);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "snapshot_created"),).into_val(&env),
+                    (ledger_height,).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_prune_snapshots_emits_snapshots_pruned_event() {
+        let env = Env::default();
+        let (_admin, contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let holder = Address::generate(&env);
+        env.ledger().with_mut(|li| li.sequence_number = 10);
+        client.record_balance_snapshot(&holder, &10);
+
+        let older_than_ledger = 20u32;
+        let removed = client.prune_snapshots(&older_than_ledger);
+        assert_eq!(removed, 1);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "snapshots_pruned"),).into_val(&env),
+                    (older_than_ledger, removed).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_set_transfer_restriction_emits_restriction_updated_event() {
+        let env = Env::default();
+        let (_admin, contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let restriction = learn_token::TransferRestriction::Cooldown(60);
+        client.set_transfer_restriction(&restriction);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "restriction_updated"),).into_val(&env),
+                    (Symbol::new(&env, "Cooldown"),).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_whitelist_restriction_emits_restriction_proposed_event() {
+        let env = Env::default();
+        let (_admin, contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let initiated_at = 1_000u64;
+        env.ledger().with_mut(|li| li.timestamp = initiated_at);
+        let restriction = learn_token::TransferRestriction::WhitelistOnly;
+        client.propose_transfer_restriction(&restriction);
+
+        let effective_at = initiated_at + 172_800u64;
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "restriction_proposed"),).into_val(&env),
+                    (restriction, initiated_at, effective_at).into_val(&env),
+                )
+            ]
+        );
+    }
 }
 
 // ── Credential NFT Events ───────────────────────────────────────────────────

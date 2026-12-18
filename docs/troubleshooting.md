@@ -80,6 +80,92 @@ Do not silence a warning without understanding its contract or security impact.
 Prefer a small code correction and add a regression test if the warning exposed
 incorrect behavior.
 
+## Dependency and supply-chain checks
+
+CI runs `cargo audit` and `cargo deny check all` (licenses, advisories, bans,
+and sources). Run the same checks locally from the repository root:
+
+```bash
+cargo install cargo-audit cargo-deny --locked
+cargo audit
+cargo deny check all
+```
+
+`cargo deny` reads its configuration from [`deny.toml`](../deny.toml); the
+advisory settings also deny yanked crates (`yanked = "deny"`).
+
+### `cargo-deny` license check failure
+
+`cargo deny check licenses` fails when a crate in the dependency graph uses a
+license that is not listed in `[licenses].allow`, or whose detection confidence
+is below `confidence-threshold`. The error names the crate and the detected
+license.
+
+1. Confirm where the crate comes from with `cargo tree -i <crate>`.
+2. If the crate has a compatible alternative, switch to it or update to a
+   version whose license is already allowed.
+3. If the license is acceptable for this project, add its SPDX identifier to
+   `[licenses].allow` in `deny.toml` and explain the decision in the pull
+   request. Do not approve unknown or custom licenses without legal review.
+4. Re-run `cargo deny check licenses`.
+
+Do not set `confidence-threshold` to `0` to make a failure disappear. If license
+detection is genuinely ambiguous, add an explicit per-crate exception and
+document why.
+
+### `cargo-audit` or `cargo-deny` advisory failure
+
+`cargo audit` and `cargo deny check advisories` report vulnerabilities from the
+RustSec advisory database. The output includes the advisory ID (for example
+`RUSTSEC-2024-0436`), the affected crate, and the patched version when one
+exists.
+
+1. Update the dependency first: `cargo update -p <crate>` or raise the
+   requirement in the relevant `Cargo.toml`, then run `cargo test --workspace`.
+2. If the advisory affects a transitive dependency, update the parent crate, or
+   add a `[patch.crates-io]` entry only when the patched version is compatible
+   and reviewed.
+3. If no fixed release exists and the crate is not exploitable in this
+   contract's context, add the advisory ID to `[advisories].ignore` in
+   `deny.toml` with a comment explaining the reason and linking the advisory.
+   Keep ignores narrow: never ignore a whole advisory family or remove
+   `yanked = "deny"`.
+4. Re-run `cargo audit` and `cargo deny check advisories`.
+
+For example, the existing `RUSTSEC-2024-0436` ignore is documented in
+`deny.toml` and applies to a transitive, unmaintained dependency pulled in by
+the Soroban SDK.
+
+### Duplicate dependency warnings
+
+`[bans].multiple-versions = "warn"` reports crates that resolve to more than one
+major version. These warnings do not fail CI, but they increase WASM size and
+can cause type mismatches across crate boundaries.
+
+Inspect duplicates with:
+
+```bash
+cargo tree -d
+```
+
+Align versions by updating the direct dependency that pulls in the older
+version, or add a `skip`/`skip-tree` entry in `deny.toml` only for an
+intentional duplicate with justification. Re-run `cargo deny check bans`.
+
+### Adding a new ignore to `deny.toml`
+
+Only add an advisory or license ignore after verifying that no upgrade exists
+or that the risk is not reachable from these contracts. Every entry under
+`[advisories].ignore` or license exceptions must include a comment with the
+advisory ID and reason, and the pull request must state which advisory was
+reviewed and why it is safe to defer. Avoid wildcards, blanket `skip` entries,
+and disabling checks (`yanked`, `wildcards`) to get CI green. Finish by running:
+
+```bash
+cargo audit
+cargo deny check all
+```
+
 ## Deployment and invocation errors
 
 ### `Deployment file ... not found`
