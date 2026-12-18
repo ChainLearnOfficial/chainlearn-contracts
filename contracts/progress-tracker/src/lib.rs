@@ -5437,4 +5437,27 @@ mod tests {
         client.grant_role(&sub_admin, &pauser, &AdminRole::Pauser);
         assert!(client.has_role(&pauser, &AdminRole::Pauser));
     }
+
+    #[test]
+    fn test_batch_complete_module_edge_cases() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let course_id = Symbol::new(&env, "rust_batch");
+        client.create_course(&admin, &course_id, &3u32, &70u32);
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+
+        // Batch size of 1
+        let single = soroban_sdk::vec![&env, 0u32];
+        assert_eq!(client.batch_complete_module(&learner, &course_id, &single), 1);
+
+        // Duplicate module IDs + remaining modules
+        let dup_and_rest = soroban_sdk::vec![&env, 0u32, 1u32, 1u32, 2u32];
+        client.batch_complete_module(&learner, &course_id, &dup_and_rest);
+        let progress = client.get_progress(&learner, &course_id).unwrap();
+        assert_eq!(progress.completed_modules.len(), 3);
+    }
 }
