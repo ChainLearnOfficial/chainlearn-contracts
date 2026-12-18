@@ -3716,6 +3716,129 @@ mod tests {
         assert!(updated_sched.exhausted);
     }
 
+    // ── get_vesting_claimed tests (#634) ──────────────────────────────────
+
+    #[test]
+    fn test_get_vesting_claimed_returns_zero_for_beneficiary_with_no_vesting() {
+        let env = Env::default();
+        let (_admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let beneficiary = Address::generate(&env);
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 0);
+    }
+
+    #[test]
+    fn test_get_vesting_claimed_returns_zero_before_any_claims() {
+        let env = Env::default();
+        let (_admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let beneficiary = Address::generate(&env);
+        env.mock_all_auths();
+        client.create_vesting(&beneficiary, &10_000, &1_000, &1_000);
+
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 0);
+    }
+
+    #[test]
+    fn test_get_vesting_claimed_returns_correct_amount_after_claiming() {
+        let env = Env::default();
+        let (_admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let beneficiary = Address::generate(&env);
+        env.mock_all_auths();
+        client.create_vesting(&beneficiary, &10_000, &1_000, &1_000);
+
+        env.ledger().with_mut(|li| li.timestamp = 1_500);
+        client.claim_vested(&beneficiary);
+
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 5_000);
+    }
+
+    #[test]
+    fn test_get_vesting_claimed_accumulates_across_multiple_claims() {
+        let env = Env::default();
+        let (_admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let beneficiary = Address::generate(&env);
+        env.mock_all_auths();
+        client.create_vesting(&beneficiary, &10_000, &1_000, &1_000);
+
+        env.ledger().with_mut(|li| li.timestamp = 1_500);
+        client.claim_vested(&beneficiary);
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 5_000);
+
+        env.ledger().with_mut(|li| li.timestamp = 2_000);
+        client.claim_vested(&beneficiary);
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 10_000);
+    }
+
+    // ── allowance_spender_count tests (#635) ──────────────────────────────
+
+    #[test]
+    fn test_allowance_spender_count_returns_zero_for_owner_with_no_allowances() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+        assert_eq!(client.allowance_spender_count(&owner), 0);
+    }
+
+    #[test]
+    fn test_allowance_spender_count_returns_one_after_one_approve() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+        let spender = Address::generate(&env);
+        env.mock_all_auths();
+
+        client.approve(&owner, &spender, &100, &999999);
+        assert_eq!(client.allowance_spender_count(&owner), 1);
+    }
+
+    #[test]
+    fn test_allowance_spender_count_returns_two_after_two_approves_to_different_spenders() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+        let spender_1 = Address::generate(&env);
+        let spender_2 = Address::generate(&env);
+        env.mock_all_auths();
+
+        client.approve(&owner, &spender_1, &100, &999999);
+        client.approve(&owner, &spender_2, &200, &999999);
+        assert_eq!(client.allowance_spender_count(&owner), 2);
+    }
+
+    #[test]
+    fn test_allowance_spender_count_does_not_decrease_when_allowance_expires() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+        let spender = Address::generate(&env);
+        env.mock_all_auths();
+
+        let expiration_ledger = env.ledger().sequence() + 10;
+        client.approve(&owner, &spender, &100, &expiration_ledger);
+        assert_eq!(client.allowance_spender_count(&owner), 1);
+
+        // Advance past expiration without sweeping: the spender registry
+        // persists until cleanup_expired_allowances runs (#201).
+        env.ledger()
+            .with_mut(|li| li.sequence_number = expiration_ledger + 1);
+        assert_eq!(client.allowance_spender_count(&owner), 1);
+    }
+
     // ── Governance tests (#226) ──────────────────────────────────────────────
 
     fn seed_snapshot(
