@@ -1097,6 +1097,9 @@ impl LearnToken {
         if !storage::has_role(&env, &caller, &storage::AdminRole::Admin) {
             return Err(ContractError::NotAuthorized);
         }
+        if role == storage::AdminRole::Admin && caller != storage::get_admin(&env) {
+            return Err(ContractError::NotAuthorized);
+        }
         storage::add_admin(&env, &address, &role);
         events::role_granted(&env, &address, &role);
         Ok(())
@@ -1130,6 +1133,9 @@ impl LearnToken {
         Self::ensure_not_paused(&env)?;
         caller.require_auth();
         if !storage::has_role(&env, &caller, &storage::AdminRole::Admin) {
+            return Err(ContractError::NotAuthorized);
+        }
+        if admin_info.role == storage::AdminRole::Admin && caller != storage::get_admin(&env) {
             return Err(ContractError::NotAuthorized);
         }
 
@@ -1176,6 +1182,10 @@ impl LearnToken {
             return Err(ContractError::NotAuthorized); // distinct co-signer required
         }
 
+        let primary_admin = storage::get_admin(&env);
+        if caller != primary_admin && co_signer != primary_admin {
+            return Err(ContractError::NotAuthorized);
+        }
         if !storage::has_role(&env, &caller, &storage::AdminRole::Admin)
             || !storage::has_role(&env, &co_signer, &storage::AdminRole::Admin)
         {
@@ -1203,6 +1213,10 @@ impl LearnToken {
             return Err(ContractError::NotAuthorized); // distinct co-signer required
         }
 
+        let primary_admin = storage::get_admin(&env);
+        if caller != primary_admin && co_signer != primary_admin {
+            return Err(ContractError::NotAuthorized);
+        }
         if !storage::has_role(&env, &caller, &storage::AdminRole::Admin)
             || !storage::has_role(&env, &co_signer, &storage::AdminRole::Admin)
         {
