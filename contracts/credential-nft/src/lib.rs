@@ -2941,4 +2941,23 @@ mod tests {
         client.revoke_credential(&cred_id2);
         assert!(client.try_generate_certificate(&learner2, &course).is_err());
     }
+
+    #[test]
+    fn test_revoke_frees_dedup_slot_for_remint() {
+        let env = Env::default();
+        let (admin, contract_id, _tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let course = Symbol::new(&env, "RUST101");
+        let uri = Symbol::new(&env, "ipfs_uri");
+        let cred_id = client.mint_credential(&admin, &learner, &course, &uri);
+        client.revoke_credential(&cred_id);
+
+        // Dedup slot was freed on revocation, so re-minting succeeds
+        let reminted_id = client.mint_credential(&admin, &learner, &course, &uri);
+        assert_ne!(reminted_id, cred_id);
+        assert!(client.is_credential_valid(&reminted_id));
+    }
 }

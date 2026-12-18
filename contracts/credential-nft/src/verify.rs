@@ -196,6 +196,12 @@ fn revoke_and_prune(env: &Env, credential_id: u64) -> Result<(Address, Credentia
         &CredentialDataKey::CourseCredentials(info.course_id.clone()),
         credential_id,
     );
+    env.storage()
+        .persistent()
+        .remove(&CredentialDataKey::CourseCredential(
+            info.learner.clone(),
+            info.course_id.clone(),
+        ));
 
     Ok((admin, info))
 }
