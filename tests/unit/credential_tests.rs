@@ -1630,4 +1630,33 @@ mod credential_unit_tests {
             "the reverse lookup must not write storage"
         );
     }
+
+    // ── Zero-address rejection tests ─────────────────────────────────────────
+
+    #[test]
+    fn test_mint_credential_to_zero_address_fails() {
+        let env = Env::default();
+        let (admin, contract_id, tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let course_id = Symbol::new(&env, "rust_101");
+        let zero_address = chainlearn_shared::zero_address(&env);
+        
+        // Setup course for zero address (even though it won't be able to mint)
+        create_course(&env, &tracker_id, &course_id);
+        
+        let err = client
+            .try_mint_credential(
+                &admin,
+                &zero_address,
+                &course_id,
+                &85,
+                &Symbol::new(&env, "ipfs_Qm123"),
+            )
+            .err()
+            .expect("should fail")
+            .expect("typed error");
+        assert_eq!(err, ContractError::NotAuthorized);
+    }
 }

@@ -1759,6 +1759,13 @@ impl LearnToken {
     /// * `total_amount` - Total tokens to vest
     /// * `cliff_timestamp` - Unix timestamp (seconds) after which vesting starts
     /// * `duration_seconds` - Seconds over which tokens vest linearly after cliff
+    ///
+    /// # Panics
+    /// * If `beneficiary` is the zero address
+    /// * If `total_amount` is not positive
+    /// * If `duration_seconds` is zero
+    /// * If vesting amount exceeds remaining supply capacity
+    /// * If beneficiary already has a vesting schedule
     pub fn create_vesting(
         env: Env,
         beneficiary: Address,
@@ -1769,6 +1776,12 @@ impl LearnToken {
         Self::ensure_not_paused(&env)?;
         let admin = storage::get_admin(&env);
         admin.require_auth();
+
+        // Zero address gate: reject vesting to zero address
+        let zero_address = chainlearn_shared::zero_address(&env);
+        if beneficiary == zero_address {
+            return Err(ContractError::ZeroAddress);
+        }
 
         if total_amount <= 0 {
             return Err(ContractError::NegativeAmount); // total_amount must be positive

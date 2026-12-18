@@ -1576,6 +1576,177 @@ mod progress_unit_tests {
         );
     }
 
+    // ── Edge Case Tests for batch_submit_quiz_score ─────────────────────
+
+    #[test]
+    fn test_batch_submit_quiz_score_with_batch_size_one() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+
+        // Batch with size 1 should work exactly like single submit
+        let mut scores = Vec::new(&env);
+        scores.push_back((Symbol::new(&env, "quiz_1"), 75u32));
+
+        let submitted = client.batch_submit_quiz_score(&learner, &course_id, &scores);
+
+        assert_eq!(submitted.len(), 1);
+        assert_eq!(submitted.get(0).unwrap(), Symbol::new(&env, "quiz_1"));
+        
+        let progress = client.get_progress(&learner, &course_id);
+        assert_eq!(progress.quizzes_submitted, 1);
+        assert_eq!(
+            client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1")),
+            75
+        );
+    }
+
+    #[test]
+    fn test_batch_submit_quiz_score_with_duplicate_quiz_ids() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+
+        // Batch contains duplicates: quiz_1 appears twice with different scores
+        let mut scores = Vec::new(&env);
+        scores.push_back((Symbol::new(&env, "quiz_1"), 80u32));
+        scores.push_back((Symbol::new(&env, "quiz_2"), 90u32));
+        scores.push_back((Symbol::new(&env, "quiz_1"), 95u32)); // Duplicate
+
+        let submitted = client.batch_submit_quiz_score(&learner, &course_id, &scores);
+
+        // Only the first occurrence should succeed; the duplicate is skipped
+        assert_eq!(submitted.len(), 2);
+        assert_eq!(submitted.get(0).unwrap(), Symbol::new(&env, "quiz_1"));
+        assert_eq!(submitted.get(1).unwrap(), Symbol::new(&env, "quiz_2"));
+        
+        let progress = client.get_progress(&learner, &course_id);
+        assert_eq!(progress.quizzes_submitted, 2);
+        
+        // The first score (80) should be recorded, not the duplicate (95)
+        assert_eq!(
+            client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1")),
+            80
+        );
+        assert_eq!(
+            client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_2")),
+            90
+        );
+    }
+
+    #[test]
+    fn test_batch_submit_quiz_score_all_entries_invalid() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+
+        // All entries are invalid: non-existent quiz IDs and score > 100
+        let mut scores = Vec::new(&env);
+        scores.push_back((Symbol::new(&env, "nonexistent_1"), 80u32));
+        scores.push_back((Symbol::new(&env, "quiz_1"), 150u32)); // Score > MAX
+        scores.push_back((Symbol::new(&env, "nonexistent_2"), 60u32));
+
+        let submitted = client.batch_submit_quiz_score(&learner, &course_id, &scores);
+
+        // No quizzes should be submitted; returned Vec should be empty
+        assert_eq!(submitted.len(), 0);
+        
+        let progress = client.get_progress(&learner, &course_id);
+        assert_eq!(progress.quizzes_submitted, 0);
+    }
+
+    #[test]
+    fn test_batch_submit_quiz_score_all_entries_valid() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+
+        // All entries are valid
+        let mut scores = Vec::new(&env);
+        scores.push_back((Symbol::new(&env, "quiz_1"), 85u32));
+        scores.push_back((Symbol::new(&env, "quiz_2"), 92u32));
+
+        let submitted = client.batch_submit_quiz_score(&learner, &course_id, &scores);
+
+        // All quizzes should be submitted successfully
+        assert_eq!(submitted.len(), 2);
+        assert_eq!(submitted.get(0).unwrap(), Symbol::new(&env, "quiz_1"));
+        assert_eq!(submitted.get(1).unwrap(), Symbol::new(&env, "quiz_2"));
+        
+        let progress = client.get_progress(&learner, &course_id);
+        assert_eq!(progress.quizzes_submitted, 2);
+        
+        assert_eq!(
+            client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1")),
+            85
+        );
+        assert_eq!(
+            client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_2")),
+            92
+        );
+    }
+
+    #[test]
+    fn test_batch_submit_quiz_score_returned_vec_contains_only_submitted() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+
+        // Mixed batch: some valid, some invalid
+        let mut scores = Vec::new(&env);
+        scores.push_back((Symbol::new(&env, "quiz_1"), 80u32));       // Valid
+        scores.push_back((Symbol::new(&env, "nonexistent"), 70u32));  // Invalid: doesn't exist
+        scores.push_back((Symbol::new(&env, "quiz_2"), 150u32));      // Invalid: score > 100
+        scores.push_back((Symbol::new(&env, "quiz_2"), 90u32));       // Valid
+
+        let submitted = client.batch_submit_quiz_score(&learner, &course_id, &scores);
+
+        // Only valid submissions should be in the returned Vec
+        assert_eq!(submitted.len(), 2);
+        assert_eq!(submitted.get(0).unwrap(), Symbol::new(&env, "quiz_1"));
+        assert_eq!(submitted.get(1).unwrap(), Symbol::new(&env, "quiz_2"));
+        
+        // Skipped entries should NOT appear in the returned Vec
+        assert!(!submitted.contains(&Symbol::new(&env, "nonexistent")));
+        
+        let progress = client.get_progress(&learner, &course_id);
+        assert_eq!(progress.quizzes_submitted, 2);
+        
+        assert_eq!(
+            client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1")),
+            80
+        );
+        assert_eq!(
+            client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_2")),
+            90
+        );
+    }
+
     // ── Issue #222: progress delegation ──────────────────────────────────
 
     #[test]
