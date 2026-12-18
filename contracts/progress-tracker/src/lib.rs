@@ -1217,10 +1217,34 @@ impl ProgressTracker {
         let progress: ProgressInfo = env
             .storage()
             .persistent()
-            .get(&ProgressTrackerDataKey::Progress(learner, course_id))
+            .get(&ProgressTrackerDataKey::Progress(
+                learner.clone(),
+                course_id.clone(),
+            ))
             .expect("not enrolled");
 
-        progress.eligible_for_credential
+        if !progress.eligible_for_credential {
+            return false;
+        }
+
+        if let Some(course) = env
+            .storage()
+            .persistent()
+            .get::<_, Course>(&ProgressTrackerDataKey::Course(course_id))
+        {
+            for prerequisite in course.prerequisites.iter() {
+                let prereq_progress: Option<ProgressInfo> = env
+                    .storage()
+                    .persistent()
+                    .get(&ProgressTrackerDataKey::Progress(learner.clone(), prerequisite));
+                match prereq_progress {
+                    Some(p) if p.eligible_for_credential => {}
+                    _ => return false,
+                }
+            }
+        }
+
+        true
     }
 
     /// Get course configuration.
