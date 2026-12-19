@@ -14,10 +14,18 @@ concurrency:
 permissions:
   contents: write
 
+env:
+  # Must stay in sync with the pinned install commands in CONTRIBUTING.md and
+  # docs/upgrade-guide.md; update all three together when bumping.
+  SOROBAN_CLI_VERSION: 21.0.0
+
 jobs:
   deploy:
     name: Deploy to Soroban
     runs-on: ubuntu-latest
+    # Protected GitHub environment holding the deploy secrets and (optionally)
+    # required reviewers; see docs/deployment-guide.md.
+    environment: testnet
     env:
       NETWORK: testnet
     steps:
@@ -30,7 +38,10 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Install Soroban CLI
-        run: cargo install --locked soroban-cli
+        run: |
+          set -euo pipefail
+          cargo install --locked soroban-cli --version "$SOROBAN_CLI_VERSION"
+          soroban --version
 
       - name: Run Tests
         run: cargo test --workspace

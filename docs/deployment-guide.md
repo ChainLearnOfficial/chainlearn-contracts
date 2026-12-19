@@ -167,6 +167,15 @@ Tag deployments run through the `Deploy Contracts` workflow (`.github/workflows/
 
 Concurrent tag deployments are serialized by the workflow's `deploy-${{ github.ref }}` concurrency group, so two runs for the same tag cannot interleave their deployments.
 
+## Deployment Environment Controls
+
+CI deploys run in a protected GitHub environment named `testnet` (see `environment: testnet` on the deploy job in `.github/workflows/deploy.yml`). Repository admins are expected to configure that environment with:
+
+1. **Required reviewers**: at least one approval before any deploy job that consumes the deploy secrets may start.
+2. **Environment-scoped secrets**: `SOROBAN_RPC_URL`, `SOROBAN_NETWORK_PASSPHRASE`, and `STELLAR_SECRET_KEY` should be defined on the `testnet` environment rather than at the repository level, so they are only exposed to deploy runs after the approval gate.
+
+The deploy workflow also installs the Soroban CLI at the version pinned in the `SOROBAN_CLI_VERSION` workflow variable (`21.0.0`), matching the install commands documented in `CONTRIBUTING.md` and `docs/upgrade-guide.md`. Bump the CLI by updating all three places together.
+
 ## Troubleshooting
 
 - **RPC Reachability Error**: Ensure the network RPC URL is correct and your internet connection is stable.
