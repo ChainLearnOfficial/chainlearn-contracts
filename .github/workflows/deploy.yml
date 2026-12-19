@@ -5,8 +5,14 @@ on:
     tags:
       - 'v*.*.*'
 
+# Tag deployments mutate on-chain state and write a shared deployment record,
+# so concurrent runs for the same ref must serialize rather than race.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   deploy:
@@ -89,6 +95,34 @@ jobs:
                           progress_tracker: $progress_tracker}}' \
             > "deployments-${NETWORK}.json"
           echo "Wrote deployments-${NETWORK}.json:"
+          cat "deployments-${NETWORK}.json"
+
+          {
+            echo "## Deployed contracts (${NETWORK})"
+            echo ""
+            echo "| Contract | ID |"
+            echo "| --- | --- |"
+            echo "| learn-token | \`$LEARN_TOKEN_ID\` |"
+            echo "| credential-nft | \`$CREDENTIAL_NFT_ID\` |"
+            echo "| progress-tracker | \`$PROGRESS_TRACKER_ID\` |"
+            echo ""
+            echo "Full record (\`deployments-${NETWORK}.json\`, archived as a"
+            echo "workflow artifact and attached to the release for this tag):"
+            echo ""
+            echo '```json'
+            cat "deployments-${NETWORK}.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Uploaded immediately after the deploy step (not at the end of the job)
+      # so the on-chain contract IDs stay recoverable even if verification or
+      # initialization fails afterwards.
+      - name: Upload deployment record artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployments-${{ env.NETWORK }}
+          path: deployments-${{ env.NETWORK }}.json
+          if-no-files-found: error
 
       - name: Verify Deployment
         env:
@@ -153,3 +187,11 @@ jobs:
           fi
           ./scripts/initialize.sh "${NETWORK}" 2>&1 | tee initialize-output.log
           echo "Initialization completed successfully."
+
+      # Runs last so the release asset reflects a fully verified and
+      # initialized deployment. Creates the release for the tag if it does not
+      # already exist.
+      - name: Attach deployment record to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: deployments-${{ env.NETWORK }}.json

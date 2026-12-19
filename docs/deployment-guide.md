@@ -157,6 +157,16 @@ After initialization, verify the deployment:
    ```
 3. **Cross-Contract Verification**: Ensure that the `learn-token` and `credential-nft` contracts return the correct `progress-tracker` ID.
 
+## CI Deployment Record
+
+Tag deployments run through the `Deploy Contracts` workflow (`.github/workflows/deploy.yml`). After a run, the deployed contract IDs are recoverable without re-querying the chain from three places:
+
+1. **Workflow artifact**: each run uploads `deployments-<network>.json` as an artifact named `deployments-<network>`. Download it from the run's summary page.
+2. **Release asset**: the same file is attached to the GitHub release for the deployed tag.
+3. **Step summary**: the deploy job's summary lists every contract ID and the full JSON record.
+
+Concurrent tag deployments are serialized by the workflow's `deploy-${{ github.ref }}` concurrency group, so two runs for the same tag cannot interleave their deployments.
+
 ## Troubleshooting
 
 - **RPC Reachability Error**: Ensure the network RPC URL is correct and your internet connection is stable.
