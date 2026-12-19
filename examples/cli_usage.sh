@@ -302,7 +302,7 @@ invoke "$CREDENTIAL_ID" get_credentials_for \
 #     --rpc-url "$RPC_URL" \
 #     --network-passphrase "$NETWORK_PASSPHRASE")
 
-# 2. Upgrade the contract (state is preserved):
+# 2. Upgrade the contract in a single transaction (state is preserved; multisig requires both caller & co_signer auth in one tx):
 # invoke "$PROGRESS_ID" upgrade --new_wasm_hash "$WASM_HASH"
 
 # ══════════════════════════════════════════════════════════════════════

@@ -840,6 +840,115 @@ mod token_unit_tests {
         assert_eq!(client.total_supply(), i128::MAX);
     }
 
+    // ── i128 Boundary Condition Tests ─────────────────────────────────────────
+
+    #[test]
+    fn test_approve_with_i128_max_amount() {
+        let env = Env::default();
+        let (_admin, contract_id, _) = setup_token(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        
+        let owner = Address::generate(&env);
+        let spender = Address::generate(&env);
+        env.mock_all_auths();
+        
+        let exp = env.ledger().sequence() + 1000;
+        client.approve(&owner, &spender, &i128::MAX, &exp);
+        
+        assert_eq!(client.allowance(&owner, &spender), i128::MAX);
+    }
+
+    #[test]
+    fn test_transfer_exactly_balance_leaves_zero() {
+        let env = Env::default();
+        let (admin, contract_id, _) = setup_token(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        
+        let from = Address::generate(&env);
+        let to = Address::generate(&env);
+        env.mock_all_auths();
+        
+        let amount = 1_000_000;
+        client.mint(&admin, &from, &amount);
+        assert_eq!(client.balance(&from), amount);
+        
+        client.transfer(&from, &to, &amount);
+        
+        assert_eq!(client.balance(&from), 0);
+        assert_eq!(client.balance(&to), amount);
+    }
+
+    #[test]
+    fn test_burn_exactly_balance_leaves_zero() {
+        let env = Env::default();
+        let (admin, contract_id, _) = setup_token(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        
+        let user = Address::generate(&env);
+        env.mock_all_auths();
+        
+        let amount = 5_000_000;
+        client.mint(&admin, &user, &amount);
+        assert_eq!(client.balance(&user), amount);
+        
+        let supply_before = client.total_supply();
+        client.burn(&user, &amount);
+        
+        assert_eq!(client.balance(&user), 0);
+        assert_eq!(client.total_supply(), supply_before - amount);
+    }
+
+    #[test]
+    fn test_mint_to_i128_max_supply_cap() {
+        let env = Env::default();
+        let (admin, contract_id, _) = setup_token_with_max_supply(&env, i128::MAX);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        
+        let user = Address::generate(&env);
+        env.mock_all_auths();
+        
+        // Mint exactly to the supply cap
+        client.mint(&admin, &user, &i128::MAX);
+        
+        assert_eq!(client.balance(&user), i128::MAX);
+        assert_eq!(client.total_supply(), i128::MAX);
+        assert_eq!(client.max_supply(), i128::MAX);
+        
+        // Attempting to mint even 1 more should fail
+        let err = client.try_mint(&admin, &user, &1)
+            .err().expect("should fail").expect("expected typed error");
+        assert_eq!(err, ContractError::MaxSupplyExceeded);
+    }
+
+    #[test]
+    fn test_allowance_operations_at_i128_max() {
+        let env = Env::default();
+        let (admin, contract_id, _) = setup_token_with_max_supply(&env, i128::MAX);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        
+        let owner = Address::generate(&env);
+        let spender = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        env.mock_all_auths();
+        
+        // Mint i128::MAX to owner
+        client.mint(&admin, &owner, &i128::MAX);
+        
+        // Approve i128::MAX allowance
+        let exp = env.ledger().sequence() + 1000;
+        client.approve(&owner, &spender, &i128::MAX, &exp);
+        assert_eq!(client.allowance(&owner, &spender), i128::MAX);
+        
+        // Transfer some amount using allowance
+        let transfer_amount = 1000;
+        client.transfer_from(&spender, &owner, &recipient, &transfer_amount);
+        
+        // Allowance should be reduced correctly
+        assert_eq!(client.allowance(&owner, &spender), i128::MAX - transfer_amount);
+        assert_eq!(client.balance(&owner), i128::MAX - transfer_amount);
+        assert_eq!(client.balance(&recipient), transfer_amount);
+    }
+
     #[test]
     fn test_governance_proposal_lifecycle() {
         let env = Env::default();
@@ -1207,6 +1316,22 @@ mod token_unit_tests {
         let err = client.try_create_vesting(&beneficiary, &401, &0, &1_000)
             .err().expect("should fail").expect("expected typed error");
         assert_eq!(err, ContractError::MaxSupplyExceeded);
+    }
+
+    #[test]
+    fn test_create_vesting_to_zero_address_fails() {
+        let env = Env::default();
+        let (_admin, contract_id, _) = setup_token(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        
+        let zero_address = chainlearn_shared::zero_address(&env);
+        let err = client
+            .try_create_vesting(&zero_address, &10_000, &100, &1_000)
+            .err()
+            .expect("should fail")
+            .expect("typed error");
+        assert_eq!(err, ContractError::ZeroAddress);
     }
 
     // ── Issue #241: admin transfer delay ─────────────────────────────────────

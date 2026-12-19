@@ -5,9 +5,9 @@
 //! home here, so `pause`/`unpause` were the only admin operations in
 //! this contract that monitoring tooling could not observe.
 
-use soroban_sdk::{Address, BytesN, Env, Symbol, Vec};
+use soroban_sdk::{Address, Bytes, BytesN, Env, Symbol, Vec};
 
-use crate::types::{AdminRole, AchievementType};
+use crate::types::{AchievementType, AdminRole};
 
 // ── Event Indexing Convention (#200, #549) ───────────────────────────────────
 //
@@ -155,8 +155,8 @@ pub fn course_archived(env: &Env, course_id: &Symbol) {
 ///
 /// Topics: ["content_hash_set", course_id] — same course slot as the other
 /// course-admin events.
-/// Data: (content_hash,)
-pub fn content_hash_set(env: &Env, course_id: &Symbol, content_hash: &Symbol) {
+/// Data: (content_hash,) — `None` when the hash was cleared.
+pub fn content_hash_set(env: &Env, course_id: &Symbol, content_hash: &Option<Bytes>) {
     let topics = (Symbol::new(env, "content_hash_set"), course_id.clone());
     env.events().publish(topics, (content_hash.clone(),));
 }
@@ -167,10 +167,7 @@ pub fn content_hash_set(env: &Env, course_id: &Symbol, content_hash: &Symbol) {
 /// other course-admin events.
 /// Data: (difficulty,)
 pub fn course_difficulty_set(env: &Env, course_id: &Symbol, difficulty: u32) {
-    let topics = (
-        Symbol::new(env, "course_difficulty_set"),
-        course_id.clone(),
-    );
+    let topics = (Symbol::new(env, "course_difficulty_set"), course_id.clone());
     env.events().publish(topics, (difficulty,));
 }
 
@@ -219,10 +216,7 @@ pub fn achievement_earned(
     course_id: Option<Symbol>,
     timestamp: u64,
 ) {
-    let topics = (
-        Symbol::new(env, "achievement_earned"),
-        learner.clone(),
-    );
+    let topics = (Symbol::new(env, "achievement_earned"), learner.clone());
     env.events()
         .publish(topics, (achievement_type, course_id, timestamp));
 }
@@ -234,10 +228,7 @@ pub fn achievement_earned(
 /// learner X" is a server-side topic filter.
 /// Data: (delegate,)
 pub fn progress_delegated(env: &Env, learner: &Address, delegate: &Address) {
-    let topics = (
-        Symbol::new(env, "progress_delegated"),
-        learner.clone(),
-    );
+    let topics = (Symbol::new(env, "progress_delegated"), learner.clone());
     env.events().publish(topics, (delegate.clone(),));
 }
 
@@ -248,10 +239,7 @@ pub fn progress_delegated(env: &Env, learner: &Address, delegate: &Address) {
 /// one filter shape.
 /// Data: none — every field is already indexed.
 pub fn delegation_revoked(env: &Env, learner: &Address) {
-    let topics = (
-        Symbol::new(env, "delegation_revoked"),
-        learner.clone(),
-    );
+    let topics = (Symbol::new(env, "delegation_revoked"), learner.clone());
     env.events().publish(topics, ());
 }
 
@@ -347,8 +335,7 @@ pub fn role_granted(env: &Env, address: &Address, role: &AdminRole) {
         AdminRole::Pauser => "Pauser",
     };
     let topics = (Symbol::new(env, "role_granted"), address.clone());
-    env.events()
-        .publish(topics, (Symbol::new(env, role_str),));
+    env.events().publish(topics, (Symbol::new(env, role_str),));
 }
 
 /// Emitted when a role is revoked from an address (#551).
@@ -362,6 +349,5 @@ pub fn role_revoked(env: &Env, address: &Address, role: &AdminRole) {
         AdminRole::Pauser => "Pauser",
     };
     let topics = (Symbol::new(env, "role_revoked"), address.clone());
-    env.events()
-        .publish(topics, (Symbol::new(env, role_str),));
+    env.events().publish(topics, (Symbol::new(env, role_str),));
 }

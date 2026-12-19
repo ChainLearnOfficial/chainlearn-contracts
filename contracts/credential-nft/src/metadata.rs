@@ -1,4 +1,5 @@
-use soroban_sdk::{contracttype, Address, Env, IntoVal, Symbol, Val, Vec};
+use chainlearn_shared::{PERSISTENT_TTL_EXTEND_TO, PERSISTENT_TTL_THRESHOLD};
+use soroban_sdk::{contracttype, Address, BytesN, Env, IntoVal, String as SorobanString, Symbol, Val, Vec};
 
 /// Role-based access control roles, matching learn-token (#551).
 #[contracttype]
@@ -32,7 +33,7 @@ pub struct CredentialInfo {
     /// Whether the credential has been revoked.
     pub revoked: bool,
     /// URI pointing to off-chain metadata (e.g., IPFS).
-    pub metadata_uri: Symbol,
+    pub metadata_uri: SorobanString,
     /// Optional expiration ledger height (0 = no expiration) (#193).
     pub expires_at: u32,
 }
@@ -75,6 +76,12 @@ pub enum CredentialDataKey {
     AdminTransferDelay,
     /// Role assignments per address (#551).
     Role(RoleKey),
+    /// Who revoked a credential and when (#749).
+    RevocationRecord(u64),
+    /// In-flight delayed Admin-role grant, absent when none is pending (#736).
+    PendingAdminGrant,
+    /// In-flight delayed code upgrade, absent when none is pending (#737).
+    PendingUpgrade,
 }
 
 /// An admin transfer that has been initiated but not yet accepted (#423).
@@ -85,7 +92,45 @@ pub struct PendingAdminTransfer {
     pub new_admin: Address,
     /// Ledger timestamp `transfer_admin` was called.
     pub initiated_at: u64,
+    /// Earliest ledger timestamp `accept_admin` may succeed, fixed when the transfer
+    /// is initiated (#744). Later changes to the delay do not move it.
+    pub ready_at: u64,
 }
+
+/// A delayed Admin-role grant (#736). It waits the admin-transfer delay.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingAdminGrant {
+    /// The address that will receive the Admin role on finalization.
+    pub address: Address,
+    /// Ledger timestamp `grant_role` was called with `Admin`.
+    pub initiated_at: u64,
+}
+
+/// A delayed code upgrade (#737). It waits the admin-transfer delay.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingUpgrade {
+    /// The uploaded wasm hash that `upgrade` will install.
+    pub wasm_hash: BytesN<32>,
+    /// Ledger timestamp `schedule_upgrade` was called.
+    pub initiated_at: u64,
+}
+
+/// Who revoked a credential and when (#749).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevocationRecord {
+    /// Ledger timestamp, in seconds, of the revocation.
+    pub revoked_at: u64,
+    /// The admin that revoked the credential.
+    pub revoked_by: Address,
+}
+
+/// Maximum credential IDs kept in one learner or course index (#739). Each
+/// mint and revoke rewrites the whole index, so it must stay under the ledger
+/// entry size limit.
+pub const MAX_CREDENTIALS_PER_INDEX: u32 = 1_000;
 
 /// Default delay (in seconds) a pending admin transfer must wait before it can
 /// be accepted, matching `learn-token`. 172_800s = 48 hours (#423).
@@ -93,6 +138,10 @@ pub const DEFAULT_ADMIN_TRANSFER_DELAY_SECONDS: u64 = 172_800;
 /// Smallest configurable admin-transfer delay; zero would defeat the handoff
 /// guard, matching `learn-token` (#445, #546).
 pub const MIN_ADMIN_TRANSFER_DELAY_SECONDS: u64 = 3_600;
+/// Largest configurable admin-transfer delay (30 days). Without a cap a huge value
+/// makes `ready_at` saturate to `u64::MAX` and the pending transfer can never be
+/// accepted (#744).
+pub const MAX_ADMIN_TRANSFER_DELAY_SECONDS: u64 = 2_592_000;
 
 // ── Storage Size Tracking (#239) ─────────────────────────────────────────────
 //
@@ -125,6 +174,7 @@ fn bump_storage_size(env: &Env, delta: i64) {
     env.storage()
         .persistent()
         .set(&CredentialDataKey::StorageSize, &next);
+    extend_entry_ttl(env, &CredentialDataKey::StorageSize);
 }
 
 /// Write `value` to persistent storage at `key`, incrementing
@@ -138,9 +188,35 @@ where
 {
     let is_new = !env.storage().persistent().has(key);
     env.storage().persistent().set(key, value);
+    extend_entry_ttl(env, key);
+    extend_instance_ttl(env);
     if is_new {
         bump_storage_size(env, 1);
     }
+}
+
+/// Persistent TTL targets for credential entries (#733). These are the same
+/// threshold and extend-to values `learn-token` uses (`chainlearn_shared`):
+/// an entry is extended back to `PERSISTENT_TTL_EXTEND_TO` ledgers once its
+/// remaining TTL falls below `PERSISTENT_TTL_THRESHOLD`.
+///
+/// Soroban only extends a persistent entry's TTL through `extend_ttl`, so
+/// every persistent write path calls this (via `write_entry`) and the keeper
+/// entry points in `lib.rs` (`bump_storage`, `extend_contract_ttl`) call it too.
+pub fn extend_entry_ttl<K>(env: &Env, key: &K)
+where
+    K: IntoVal<Env, Val>,
+{
+    env.storage()
+        .persistent()
+        .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+}
+
+/// Extend the contract instance TTL to the same targets as persistent entries (#733).
+pub fn extend_instance_ttl(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
 }
 
 /// Remove `key` from persistent storage, decrementing [`get_storage_size`]

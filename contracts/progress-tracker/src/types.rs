@@ -1,5 +1,5 @@
 use chainlearn_shared::ContractMetadata;
-use soroban_sdk::{contracttype, Address, Env, IntoVal, Symbol, Val, Vec};
+use soroban_sdk::{contracttype, Address, Bytes, Env, IntoVal, Symbol, Val, Vec};
 
 /// Represents a course with its modules and total module count.
 #[contracttype]
@@ -19,9 +19,10 @@ pub struct Course {
     pub archived: bool,
     /// Hash of the course's off-chain content, used to verify integrity (#235).
     ///
-    /// Verification is optional: an empty symbol means no hash is set and
-    /// enrollment skips the check.
-    pub content_hash: Symbol,
+    /// Raw digest bytes (any standard format fits, up to
+    /// `MAX_CONTENT_HASH_LEN`). Verification is optional: `None` means no hash
+    /// is set and enrollment skips the check.
+    pub content_hash: Option<Bytes>,
     /// Courses that must be completed before a learner can enroll (#231).
     ///
     /// Empty means the course has no prerequisites and enrolls freely.
@@ -349,12 +350,7 @@ pub fn has_role(env: &Env, address: &Address, role: &AdminRole) -> bool {
             address: address.clone(),
             role: AdminRole::Admin,
         });
-        if env
-            .storage()
-            .persistent()
-            .get(&admin_key)
-            .unwrap_or(false)
-        {
+        if env.storage().persistent().get(&admin_key).unwrap_or(false) {
             return true;
         }
     }

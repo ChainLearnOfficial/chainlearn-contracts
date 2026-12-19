@@ -24,8 +24,6 @@ pub enum TokenDataKey {
     PendingTransferRestriction,
     /// Whitelist of addresses allowed to receive tokens when WhitelistOnly (#191).
     Whitelist(Address),
-    /// Snapshot of all balances at a given ledger height (#192).
-    Snapshot(u32),
     /// Maps (address, ledger_height) to the balance at that snapshot (#192).
     SnapshotBalance(SnapshotBalanceKey),
     /// Distinct ledger heights at which snapshots have been recorded.
@@ -75,6 +73,8 @@ pub enum TokenDataKey {
     /// before it can be accepted (#241). Defaults to
     /// `DEFAULT_ADMIN_TRANSFER_DELAY_SECONDS` until overridden.
     AdminTransferDelay,
+    /// Unclaimed tokens still owed by live vesting schedules (#729).
+    VestingReserved,
 }
 
 #[contracttype]
@@ -232,6 +232,11 @@ pub fn is_initialized(env: &Env) -> bool {
 /// Store the primary admin address and initialize the admins list (#212).
 pub fn set_admin(env: &Env, admin: &Address) {
     env.storage().persistent().set(&TokenDataKey::Admin, admin);
+    env.storage().persistent().extend_ttl(
+        &TokenDataKey::Admin,
+        PERSISTENT_TTL_THRESHOLD,
+        PERSISTENT_TTL_EXTEND_TO,
+    );
     add_admin(env, admin, &AdminRole::Admin);
 }
 
@@ -301,9 +306,12 @@ pub const TRANSFER_RESTRICTION_DELAY_SECONDS: u64 = 172_800;
 
 /// Store the in-flight pending admin transfer.
 pub fn set_pending_admin(env: &Env, pending: &PendingAdminTransfer) {
-    env.storage()
-        .persistent()
-        .set(&TokenDataKey::PendingAdmin, pending);
+    let key = TokenDataKey::PendingAdmin;
+    let is_new = !env.storage().persistent().has(&key);
+    env.storage().persistent().set(&key, pending);
+    if is_new {
+        track_entry_created(env);
+    }
 }
 
 /// Retrieve the in-flight pending admin transfer, if any.
@@ -313,9 +321,12 @@ pub fn get_pending_admin(env: &Env) -> Option<PendingAdminTransfer> {
 
 /// Clear the in-flight pending admin transfer (accepted or cancelled).
 pub fn clear_pending_admin(env: &Env) {
-    env.storage()
-        .persistent()
-        .remove(&TokenDataKey::PendingAdmin);
+    let key = TokenDataKey::PendingAdmin;
+    let existed = env.storage().persistent().has(&key);
+    env.storage().persistent().remove(&key);
+    if existed {
+        track_entry_removed(env);
+    }
 }
 
 /// Set the configurable admin-transfer delay, in seconds.
@@ -414,11 +425,15 @@ pub fn get_balance(env: &Env, address: &Address) -> i128 {
         .unwrap_or(0)
 }
 
-/// Set the balance for a given address.
+/// Set the balance for a given address and extend its persistent TTL.
 pub fn set_balance(env: &Env, address: &Address, amount: i128) {
-    env.storage()
-        .persistent()
-        .set(&TokenDataKey::Balance(address.clone()), &amount);
+    let key = TokenDataKey::Balance(address.clone());
+    env.storage().persistent().set(&key, &amount);
+    env.storage().persistent().extend_ttl(
+        &key,
+        PERSISTENT_TTL_THRESHOLD,
+        PERSISTENT_TTL_EXTEND_TO,
+    );
 }
 
 /// Get the total supply.
@@ -429,11 +444,16 @@ pub fn get_total_supply(env: &Env) -> i128 {
         .unwrap_or(0)
 }
 
-/// Set the total supply.
+/// Set the total supply and extend its persistent TTL.
 pub fn set_total_supply(env: &Env, amount: i128) {
     env.storage()
         .persistent()
         .set(&TokenDataKey::TotalSupply, &amount);
+    env.storage().persistent().extend_ttl(
+        &TokenDataKey::TotalSupply,
+        PERSISTENT_TTL_THRESHOLD,
+        PERSISTENT_TTL_EXTEND_TO,
+    );
 }
 
 /// Get the allowance for an owner-spender pair.
@@ -450,7 +470,8 @@ pub fn get_allowance(env: &Env, owner: &Address, spender: &Address) -> i128 {
         .get::<TokenDataKey, AllowanceData>(&data_key)
     {
         Some(data) => {
-            if env.ledger().sequence() > data.expiration_ledger {
+            // Expiration is exclusive: at `expiration_ledger` the allowance is expired (#730).
+            if env.ledger().sequence() >= data.expiration_ledger {
                 env.storage().temporary().remove(&data_key);
                 0
             } else {
@@ -474,7 +495,8 @@ pub fn get_allowance_readonly(env: &Env, owner: &Address, spender: &Address) -> 
         .get::<TokenDataKey, AllowanceData>(&data_key)
     {
         Some(data) => {
-            if env.ledger().sequence() > data.expiration_ledger {
+            // Expiration is exclusive: at `expiration_ledger` the allowance is expired (#730).
+            if env.ledger().sequence() >= data.expiration_ledger {
                 0
             } else {
                 data.amount
@@ -498,7 +520,8 @@ pub fn check_allowance_expired(env: &Env, owner: &Address, spender: &Address) ->
         .get::<TokenDataKey, AllowanceData>(&data_key)
     {
         Some(data) => {
-            let is_expired = env.ledger().sequence() > data.expiration_ledger;
+            // Expiration is exclusive, matching get_allowance (#730).
+            let is_expired = env.ledger().sequence() >= data.expiration_ledger;
             if is_expired {
                 env.storage().temporary().remove(&data_key);
             }
@@ -559,8 +582,12 @@ pub fn reduce_allowance(env: &Env, owner: &Address, spender: &Address, spend: i1
 /// Extend a temporary allowance entry's TTL so it survives at least until its
 /// `expiration_ledger`, since `set()` on temporary storage does not by itself
 /// guarantee the entry lives past the current ledger.
+const MAX_ALLOWANCE_TTL: u32 = 5_184_000;
+
 fn extend_allowance_ttl(env: &Env, data_key: &TokenDataKey, expiration_ledger: u32) {
-    let ttl = expiration_ledger.saturating_sub(env.ledger().sequence());
+    let ttl = expiration_ledger
+        .saturating_sub(env.ledger().sequence())
+        .min(MAX_ALLOWANCE_TTL);
     if ttl > 0 {
         env.storage().temporary().extend_ttl(data_key, ttl, ttl);
     }
@@ -736,11 +763,11 @@ pub fn remove_from_whitelist(env: &Env, address: &Address) {
 /// collected by the network.
 pub fn set_last_transfer_ledger(env: &Env, sender: &Address, ledger: u32) {
     let key = TokenDataKey::LastTransfer(sender.clone());
-    // Keep the entry alive for at least as long as the cooldown could be
-    // checked.  We use a generous TTL (7 days ≈ 100_800 ledgers at 6s/ledger)
-    // so a sender cannot bypass the cooldown simply by waiting for the entry
-    // to expire.
-    let ttl: u32 = 100_800;
+    let configured = match get_transfer_restriction(env) {
+        TransferRestriction::Cooldown(cooldown_ledgers) => cooldown_ledgers,
+        _ => 100_800,
+    };
+    let ttl: u32 = configured.max(100_800).min(MAX_ALLOWANCE_TTL);
     env.storage().temporary().set(&key, &ledger);
     env.storage().temporary().extend_ttl(&key, ttl, ttl);
 }
@@ -834,6 +861,11 @@ pub fn prune_snapshots(env: &Env, older_than_ledger: u32) -> u32 {
         }
     }
 
+    // Persist the surviving ledger index exactly once (#720). The
+    // `SnapshotLedgers` entry is removed (and the storage counter
+    // decremented) only when pruning actually emptied it; a partial prune
+    // rewrites it with the survivors, and a prune that removed nothing
+    // leaves it untouched instead of rewriting the identical value.
     if remaining_ledgers.len() != ledgers.len() {
         if remaining_ledgers.is_empty() {
             env.storage().persistent().remove(&TokenDataKey::SnapshotLedgers);
@@ -841,17 +873,6 @@ pub fn prune_snapshots(env: &Env, older_than_ledger: u32) -> u32 {
         } else {
             env.storage().persistent().set(&TokenDataKey::SnapshotLedgers, &remaining_ledgers);
         }
-    }
-
-    if remaining_ledgers.is_empty() {
-        env.storage()
-            .persistent()
-            .remove(&TokenDataKey::SnapshotLedgers);
-        track_entry_removed(env);
-    } else {
-        env.storage()
-            .persistent()
-            .set(&TokenDataKey::SnapshotLedgers, &remaining_ledgers);
     }
 
     removed_count
@@ -991,6 +1012,24 @@ pub fn get_claim_history(env: &Env, learner: &Address) -> Vec<ClaimRecord> {
 /// History is append-only: entries are never modified or removed, which is
 /// safe because `claim_reward` rejects double-claims before reaching here.
 pub fn append_claim_record(env: &Env, learner: &Address, record: &ClaimRecord) {
+    let mut records = Vec::new(env);
+    records.push_back(record.clone());
+    append_claim_records(env, learner, &records);
+}
+
+/// Append several claims to a learner's history in a single storage
+/// write (#721).
+///
+/// `batch_claim_reward` buffers the records for every quiz it mints and
+/// persists them through here once, instead of re-reading and rewriting
+/// the whole history Vec (plus a TTL bump) per quiz. Records land in the
+/// order given, after any existing history, exactly as repeated
+/// `append_claim_record` calls would have left them. An empty `records`
+/// is a no-op and creates no entry.
+pub fn append_claim_records(env: &Env, learner: &Address, records: &Vec<ClaimRecord>) {
+    if records.is_empty() {
+        return;
+    }
     let data_key = TokenDataKey::ClaimHistory(learner.clone());
     let is_new = !env.storage().persistent().has(&data_key);
     let mut history: Vec<ClaimRecord> = env
@@ -998,7 +1037,9 @@ pub fn append_claim_record(env: &Env, learner: &Address, record: &ClaimRecord) {
         .persistent()
         .get(&data_key)
         .unwrap_or_else(|| Vec::new(env));
-    history.push_back(record.clone());
+    for record in records.iter() {
+        history.push_back(record);
+    }
     env.storage().persistent().set(&data_key, &history);
     env.storage().persistent().extend_ttl(
         &data_key,
@@ -1042,6 +1083,24 @@ pub fn set_vesting_claimed(env: &Env, beneficiary: &Address, claimed: i128) {
     let key = TokenDataKey::VestingClaimed(beneficiary.clone());
     let is_new = !env.storage().persistent().has(&key);
     env.storage().persistent().set(&key, &claimed);
+    if is_new {
+        track_entry_created(env);
+    }
+}
+
+/// Get the total unclaimed vesting tokens reserved against max supply (#729).
+pub fn get_vesting_reserved(env: &Env) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&TokenDataKey::VestingReserved)
+        .unwrap_or(0)
+}
+
+/// Set the total unclaimed vesting tokens reserved against max supply (#729).
+pub fn set_vesting_reserved(env: &Env, reserved: i128) {
+    let key = TokenDataKey::VestingReserved;
+    let is_new = !env.storage().persistent().has(&key);
+    env.storage().persistent().set(&key, &reserved);
     if is_new {
         track_entry_created(env);
     }

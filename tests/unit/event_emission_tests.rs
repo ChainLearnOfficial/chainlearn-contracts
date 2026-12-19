@@ -416,6 +416,7 @@ mod progress_tracker_events {
 
     #[test]
     fn test_set_prerequisites_emits_prerequisites_set_event() {
+    fn test_set_course_content_hash_emits_content_hash_set_event() {
         let env = Env::default();
         let (_admin, contract_id) = setup(&env);
         let client = ProgressTrackerClient::new(&env, &contract_id);
@@ -427,6 +428,8 @@ mod progress_tracker_events {
         let mut prerequisites = Vec::new(&env);
         prerequisites.push_back(prereq_id.clone());
         client.set_prerequisites(&course_id, &prerequisites);
+        let content_hash = Symbol::new(&env, "abc123");
+        client.set_course_content_hash(&course_id, &content_hash);
 
         let all = env.events().all();
         let last = all.last().expect("no events emitted");
@@ -438,6 +441,8 @@ mod progress_tracker_events {
                     contract_id,
                     (Symbol::new(&env, "prerequisites_set"), course_id).into_val(&env),
                     (prerequisites,).into_val(&env),
+                    (Symbol::new(&env, "content_hash_set"), course_id).into_val(&env),
+                    (content_hash,).into_val(&env),
                 )
             ]
         );
@@ -737,6 +742,7 @@ mod learn_token_events {
 
     #[test]
     fn test_add_to_whitelist_emits_whitelist_updated_event() {
+    fn test_snapshot_emits_snapshot_created_event() {
         let env = Env::default();
         let (_admin, contract_id, _) = setup(&env);
         let client = LearnTokenClient::new(&env, &contract_id);
@@ -744,6 +750,10 @@ mod learn_token_events {
 
         let address = Address::generate(&env);
         client.add_to_whitelist(&address);
+        let ledger_height = 42u32;
+        env.ledger()
+            .with_mut(|li| li.sequence_number = ledger_height);
+        client.snapshot(&ledger_height);
 
         let all = env.events().all();
         let last = all.last().expect("no events emitted");
@@ -755,6 +765,8 @@ mod learn_token_events {
                     contract_id,
                     (Symbol::new(&env, "whitelist_updated"), address).into_val(&env),
                     (true,).into_val(&env),
+                    (Symbol::new(&env, "snapshot_created"),).into_val(&env),
+                    (ledger_height,).into_val(&env),
                 )
             ]
         );
@@ -762,6 +774,7 @@ mod learn_token_events {
 
     #[test]
     fn test_remove_from_whitelist_emits_whitelist_updated_event() {
+    fn test_prune_snapshots_emits_snapshots_pruned_event() {
         let env = Env::default();
         let (_admin, contract_id, _) = setup(&env);
         let client = LearnTokenClient::new(&env, &contract_id);
@@ -771,6 +784,67 @@ mod learn_token_events {
         client.add_to_whitelist(&address);
         client.remove_from_whitelist(&address);
 
+        let holder = Address::generate(&env);
+        env.ledger().with_mut(|li| li.sequence_number = 10);
+        client.record_balance_snapshot(&holder, &10);
+
+        let older_than_ledger = 20u32;
+        let removed = client.prune_snapshots(&older_than_ledger);
+        assert_eq!(removed, 1);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "snapshots_pruned"),).into_val(&env),
+                    (older_than_ledger, removed).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_set_transfer_restriction_emits_restriction_updated_event() {
+        let env = Env::default();
+        let (_admin, contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let restriction = learn_token::TransferRestriction::Cooldown(60);
+        client.set_transfer_restriction(&restriction);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "restriction_updated"),).into_val(&env),
+                    (Symbol::new(&env, "Cooldown"),).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_whitelist_restriction_emits_restriction_proposed_event() {
+        let env = Env::default();
+        let (_admin, contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let initiated_at = 1_000u64;
+        env.ledger().with_mut(|li| li.timestamp = initiated_at);
+        let restriction = learn_token::TransferRestriction::WhitelistOnly;
+        client.propose_transfer_restriction(&restriction);
+
+        let effective_at = initiated_at + 172_800u64;
         let all = env.events().all();
         let last = all.last().expect("no events emitted");
         assert_eq!(
@@ -781,6 +855,8 @@ mod learn_token_events {
                     contract_id,
                     (Symbol::new(&env, "whitelist_updated"), address).into_val(&env),
                     (false,).into_val(&env),
+                    (Symbol::new(&env, "restriction_proposed"),).into_val(&env),
+                    (restriction, initiated_at, effective_at).into_val(&env),
                 )
             ]
         );
