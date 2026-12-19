@@ -167,6 +167,8 @@ Tag deployments run through the `Deploy Contracts` workflow (`.github/workflows/
 
 Concurrent tag deployments are serialized by the workflow's `deploy-${{ github.ref }}` concurrency group, so two runs for the same tag cannot interleave their deployments.
 
+Local deployment state (`deployments-<network>.json` written by `scripts/deploy.sh`, its `.backup.` files, and `.env` secret files) is untracked by design — see `.gitignore`. For CI deploys, treat the workflow artifact and release asset as the source of truth for contract IDs.
+
 ## Deployment Environment Controls
 
 CI deploys run in a protected GitHub environment named `testnet` (see `environment: testnet` on the deploy job in `.github/workflows/deploy.yml`). Repository admins are expected to configure that environment with:
