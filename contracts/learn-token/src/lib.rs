@@ -205,6 +205,44 @@ impl LearnToken {
         Ok(())
     }
 
+    /// Validate that minting `amount` to `to` is permitted under the current
+    /// restriction (#718).
+    ///
+    /// Mint paths (`mint`, `claim_reward`, `batch_claim_reward`,
+    /// `claim_vested`) move tokens to an address just like a transfer does,
+    /// so the recipient- and amount-based restrictions apply to them too:
+    /// under `WhitelistOnly` a non-whitelisted recipient is rejected, and
+    /// under `MaxAmount` a single mint above the cap is rejected. Without
+    /// this, either restriction could be bypassed simply by minting.
+    ///
+    /// `Cooldown` is deliberately not enforced here: it paces an address's
+    /// outgoing transfers (it is keyed on the sender's last transfer), and
+    /// a mint/claim is not an outgoing transfer by the recipient. Minting
+    /// therefore neither checks nor latches the cooldown timestamp.
+    ///
+    /// Must be called *before* balances are updated, so a rejected mint
+    /// leaves no state behind (in particular, a rejected reward claim is
+    /// not marked claimed and can be retried once the recipient is
+    /// whitelisted or the restriction is lifted).
+    fn check_mint_restriction(env: &Env, to: &Address, amount: i128) -> Result<(), ContractError> {
+        match storage::get_transfer_restriction(env) {
+            storage::TransferRestriction::None | storage::TransferRestriction::Cooldown(_) => {}
+            storage::TransferRestriction::WhitelistOnly => {
+                if !storage::is_whitelisted(env, to) {
+                    // recipient not on the transfer whitelist (NotAuthorized)
+                    return Err(ContractError::NotAuthorized);
+                }
+            }
+            storage::TransferRestriction::MaxAmount(max) => {
+                if amount > max {
+                    // mint amount exceeds the configured maximum (MaxSupplyExceeded)
+                    return Err(ContractError::MaxSupplyExceeded);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Record the current ledger as the sender's most recent transfer ledger.
     ///
     /// Only has an effect when `Cooldown` is active; a no-op otherwise so it
@@ -782,6 +820,10 @@ impl LearnToken {
             return Ok(());
         }
 
+        // A mint puts tokens in `to`'s hands, so the recipient/amount
+        // restrictions apply exactly as they do to a transfer (#718).
+        Self::check_mint_restriction(&env, &to, amount)?;
+
         let current_supply = storage::get_total_supply(&env);
         let max_supply = storage::get_max_supply(&env);
         if current_supply
@@ -857,6 +899,11 @@ impl LearnToken {
         if reward_amount > MAX_REWARD_AMOUNT {
             return Err(ContractError::RewardCapped);
         }
+
+        // The claim mints to the learner, so the recipient/amount
+        // restrictions apply before anything is marked claimed (#718); a
+        // rejected claim can be retried once the learner is whitelisted.
+        Self::check_mint_restriction(&env, &learner, reward_amount)?;
 
         // Check max_supply cap before minting (#178)
         let current_supply = storage::get_total_supply(&env);
@@ -941,6 +988,12 @@ impl LearnToken {
         // accumulated above: `add_total_minted_to` is a read-modify-write with
         // a TTL bump on every call, and this loop is the hot path (#217).
         let mut total_minted = 0i128;
+        // Buffer the claim-history records and persist them once after the
+        // loop (#721), mirroring the `total_minted` batching above:
+        // `append_claim_record` re-reads and rewrites the whole history Vec
+        // (plus a TTL bump) on every call, so appending per quiz made a
+        // batch of N claims perform N full-Vec rewrites.
+        let mut claim_records = soroban_sdk::Vec::new(&env);
 
         for quiz_id in quiz_ids.iter() {
             if storage::is_reward_claimed(&env, &learner, &course_id, &quiz_id) {
@@ -967,6 +1020,14 @@ impl LearnToken {
                 continue;
             }
 
+            // Each reward in the batch mints to the learner, so the
+            // recipient/amount restrictions apply per reward (#718). A
+            // restricted reward is skipped like any other partial failure
+            // and is not marked claimed, so it can be retried later.
+            if Self::check_mint_restriction(&env, &learner, reward_amount).is_err() {
+                continue;
+            }
+
             let (Some(next_supply), Some(next_balance), Some(next_total_minted)) = (
                 current_supply.checked_add(reward_amount),
                 current_balance.checked_add(reward_amount),
@@ -983,16 +1044,12 @@ impl LearnToken {
             total_minted = next_total_minted;
 
             storage::set_reward_claimed(&env, &learner, &course_id, &quiz_id);
-            storage::append_claim_record(
-                &env,
-                &learner,
-                &storage::ClaimRecord {
-                    course_id: course_id.clone(),
-                    quiz_id: quiz_id.clone(),
-                    amount: reward_amount,
-                    timestamp: env.ledger().timestamp(),
-                },
-            );
+            claim_records.push_back(storage::ClaimRecord {
+                course_id: course_id.clone(),
+                quiz_id: quiz_id.clone(),
+                amount: reward_amount,
+                timestamp: env.ledger().timestamp(),
+            });
             events::reward_claimed(&env, &learner, &quiz_id, score, reward_amount, &course_id);
             successful.push_back(quiz_id);
         }
@@ -1001,6 +1058,9 @@ impl LearnToken {
             storage::set_balance(&env, &learner, current_balance);
             storage::set_total_supply(&env, current_supply);
             storage::add_total_minted_to(&env, &learner, total_minted);
+            // One ClaimHistory write for the whole batch (#721); record
+            // order is the order the quizzes were claimed in, as before.
+            storage::append_claim_records(&env, &learner, &claim_records);
         }
 
         Ok(successful)
@@ -1013,8 +1073,9 @@ impl LearnToken {
     /// is a rough constant estimate (50,000 instructions on success, 0 on failure)
     /// intended for baseline resource planning, rather than a dynamically measured
     /// runtime metric. Re-runs exactly the
-    /// same checks `claim_reward` does (already-claimed, quiz score via the
-    /// progress-tracker, score bounds, reward cap, supply cap) so a caller
+    /// same checks `claim_reward` does (contract paused, already-claimed,
+    /// quiz score via the progress-tracker, score bounds, reward cap,
+    /// transfer restriction, supply cap) so a caller
     /// can tell whether the real call would succeed, and for what amount,
     /// before spending a transaction to find out. Read-only: it never
     /// calls `require_auth`, never touches storage other than reads, and
@@ -1037,6 +1098,12 @@ impl LearnToken {
             failure_reason: SorobanString::from_str(&env, reason),
             estimated_gas: 0,
         };
+
+        // `claim_reward` rejects with `ContractPaused` while paused, so
+        // the estimate must not report success during a pause (#719).
+        if storage::is_paused(&env) {
+            return fail("contract paused");
+        }
 
         if storage::is_reward_claimed(&env, &learner, &course_id, &quiz_id) {
             return fail("reward already claimed");
@@ -1062,6 +1129,15 @@ impl LearnToken {
         let reward_amount = (score as i128) * BASE_REWARD_PER_POINT;
         if reward_amount > MAX_REWARD_AMOUNT {
             return fail("reward exceeds cap");
+        }
+
+        // Mirror the mint-side restriction check in `claim_reward` (#718),
+        // with a reason that says which restriction rejected the claim.
+        if Self::check_mint_restriction(&env, &learner, reward_amount).is_err() {
+            return match storage::get_transfer_restriction(&env) {
+                storage::TransferRestriction::WhitelistOnly => fail("recipient not whitelisted"),
+                _ => fail("reward exceeds maximum transfer amount"),
+            };
         }
 
         let current_supply = storage::get_total_supply(&env);
@@ -1852,6 +1928,11 @@ impl LearnToken {
         if claimable <= 0 {
             return Err(ContractError::NegativeAmount); // no tokens available to claim
         }
+
+        // The claim mints to the beneficiary, so the recipient/amount
+        // restrictions apply before any vesting state moves (#718); a
+        // rejected claim leaves the full claimable amount available later.
+        Self::check_mint_restriction(&env, &beneficiary, claimable)?;
 
         // Check max_supply before minting
         let current_supply = storage::get_total_supply(&env);
@@ -3526,6 +3607,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_estimate_claim_gas_reports_contract_paused() {
+        // #719: while paused, `claim_reward` rejects with
+        // `ContractPaused`, so the estimate must report failure with a
+        // pause reason instead of `would_succeed: true`.
+        let env = Env::default();
+        let (admin, lt_contract_id, pt_contract_id) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        let pt_client = progress_tracker::ProgressTrackerClient::new(&env, &pt_contract_id);
+
+        let learner = Address::generate(&env);
+        env.mock_all_auths();
+
+        let course_id = Symbol::new(&env, "math_101");
+        let quiz_id = Symbol::new(&env, "quiz_math_101");
+        create_course_and_submit_quiz(&env, &pt_client, &learner, &course_id, &quiz_id, 85);
+
+        client.pause(&admin);
+
+        let estimate = client.estimate_claim_gas(&learner, &course_id, &quiz_id);
+        assert!(!estimate.would_succeed);
+        assert_eq!(estimate.estimated_reward, 0);
+        assert_eq!(estimate.estimated_gas, 0);
+        assert_eq!(
+            estimate.failure_reason,
+            SorobanString::from_str(&env, "contract paused")
+        );
+        // Parity: the real claim fails too while paused.
+        assert!(client
+            .try_claim_reward(&learner, &course_id, &quiz_id)
+            .is_err());
+
+        // After unpausing, the same estimate succeeds again.
+        client.unpause(&admin);
+        let estimate = client.estimate_claim_gas(&learner, &course_id, &quiz_id);
+        assert!(estimate.would_succeed);
+        assert_eq!(estimate.estimated_reward, 8500);
+    }
+
     // ── cleanup_expired_allowances (#201) ────────────────────────────────
 
     #[test]
@@ -3951,6 +4071,63 @@ mod tests {
     }
 
     #[test]
+    fn test_prune_snapshots_full_prune_decrements_storage_size_once_per_entry() {
+        // #720: pruning every snapshot must decrement the storage counter
+        // by exactly the entries removed (balances + addresses-vec +
+        // ledgers key), not twice for the ledgers key.
+        let env = Env::default();
+        let (_, contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        let first = Address::generate(&env);
+        let second = Address::generate(&env);
+        seed_snapshot(&env, &contract_id, &first, 10, 100);
+        seed_snapshot(&env, &contract_id, &second, 10, 200);
+
+        // Seeding created 2 balance entries, 1 addresses-vec and 1
+        // ledgers key on top of the initialized contract's entries.
+        let before = client.get_storage_size();
+
+        env.mock_all_auths();
+        assert_eq!(client.prune_snapshots(&11), 2);
+        assert_eq!(client.get_storage_size(), before - 4);
+        assert_eq!(client.balance_at(&first, &10), 0);
+        assert_eq!(client.balance_at(&second, &10), 0);
+
+        // A second prune has nothing left to remove and must not move
+        // the counter again.
+        assert_eq!(client.prune_snapshots(&11), 0);
+        assert_eq!(client.get_storage_size(), before - 4);
+    }
+
+    #[test]
+    fn test_prune_snapshots_partial_prune_decrements_storage_size_once_per_entry() {
+        // #720: a partial prune removes the old balance + its
+        // addresses-vec, while the ledgers key survives with the
+        // remaining ledger and is not counted as removed.
+        let env = Env::default();
+        let (_, contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &contract_id);
+        let old = Address::generate(&env);
+        let current = Address::generate(&env);
+        seed_snapshot(&env, &contract_id, &old, 10, 100);
+        seed_snapshot(&env, &contract_id, &current, 20, 200);
+
+        let before = client.get_storage_size();
+
+        env.mock_all_auths();
+        assert_eq!(client.prune_snapshots(&20), 1);
+        assert_eq!(client.get_storage_size(), before - 2);
+        assert_eq!(client.balance_at(&old, &10), 0);
+        assert_eq!(client.balance_at(&current, &20), 200);
+
+        // Pruning again with nothing old enough is a no-op for the
+        // counter (and must not rewrite/remove the ledgers key).
+        assert_eq!(client.prune_snapshots(&20), 0);
+        assert_eq!(client.get_storage_size(), before - 2);
+        assert_eq!(client.balance_at(&current, &20), 200);
+    }
+
+    #[test]
     fn test_is_whitelisted_defaults_to_false() {
         let env = Env::default();
         let (_, contract_id, _) = setup(&env);
@@ -4028,6 +4205,201 @@ mod tests {
         client.add_to_whitelist(&address);
         env.mock_auths(&[]);
         assert!(client.try_remove_from_whitelist(&address).is_err());
+    }
+
+    // ── Mint-side transfer restrictions (#718) ───────────────────────────
+
+    /// Stage `WhitelistOnly`, wait out its 48-hour safety delay, and
+    /// activate it.
+    fn activate_whitelist_only(env: &Env, client: &LearnTokenClient<'_>) {
+        client.set_transfer_restriction(&TransferRestriction::WhitelistOnly);
+        env.ledger().with_mut(|li| {
+            li.timestamp += storage::TRANSFER_RESTRICTION_DELAY_SECONDS;
+        });
+        client.accept_transfer_restriction();
+        assert_eq!(
+            client.get_transfer_restriction(),
+            TransferRestriction::WhitelistOnly
+        );
+    }
+
+    #[test]
+    fn test_whitelist_only_blocks_every_mint_path_until_whitelisted() {
+        let env = Env::default();
+        let (admin, lt_id, pt_id) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_id);
+        let pt_client = progress_tracker::ProgressTrackerClient::new(&env, &pt_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let beneficiary = Address::generate(&env);
+        let course_id = Symbol::new(&env, "rust_101");
+        let quiz_ids = [
+            Symbol::new(&env, "quiz_1"),
+            Symbol::new(&env, "quiz_2"),
+            Symbol::new(&env, "quiz_3"),
+        ];
+        create_course_with_quiz_scores(
+            &env,
+            &pt_client,
+            &learner,
+            &course_id,
+            &quiz_ids,
+            &[80, 80, 80],
+        );
+        client.create_vesting(&beneficiary, &10_000, &1_000, &1_000);
+
+        activate_whitelist_only(&env, &client);
+
+        // Admin mint to a non-whitelisted address is rejected.
+        assert!(client.try_mint(&admin, &learner, &100).is_err());
+        assert_eq!(client.balance(&learner), 0);
+
+        // A reward claim is rejected and not marked claimed.
+        assert!(client
+            .try_claim_reward(&learner, &course_id, &quiz_ids[0])
+            .is_err());
+        assert_eq!(client.balance(&learner), 0);
+        assert_eq!(client.get_claim_history(&learner).len(), 0);
+
+        // The estimate mirrors the restriction check.
+        let estimate = client.estimate_claim_gas(&learner, &course_id, &quiz_ids[0]);
+        assert!(!estimate.would_succeed);
+        assert_eq!(
+            estimate.failure_reason,
+            SorobanString::from_str(&env, "recipient not whitelisted")
+        );
+
+        // A batch claim mints nothing and marks nothing claimed.
+        let mut batch = Vec::new(&env);
+        batch.push_back(quiz_ids[1].clone());
+        batch.push_back(quiz_ids[2].clone());
+        assert_eq!(client.batch_claim_reward(&learner, &course_id, &batch).len(), 0);
+        assert_eq!(client.balance(&learner), 0);
+        assert_eq!(client.get_claim_history(&learner).len(), 0);
+
+        // A vesting claim is rejected and leaves the amount claimable.
+        assert!(client.try_claim_vested(&beneficiary).is_err());
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 0);
+        assert_eq!(client.balance(&beneficiary), 0);
+
+        // Once whitelisted, every path works, including the claims that
+        // were rejected above.
+        client.add_to_whitelist(&learner);
+        client.mint(&admin, &learner, &100);
+        client.claim_reward(&learner, &course_id, &quiz_ids[0]);
+        assert_eq!(client.batch_claim_reward(&learner, &course_id, &batch).len(), 2);
+        assert_eq!(client.balance(&learner), 100 + 3 * 8_000);
+        assert_eq!(client.get_claim_history(&learner).len(), 3);
+
+        client.add_to_whitelist(&beneficiary);
+        client.claim_vested(&beneficiary);
+        assert_eq!(client.balance(&beneficiary), 10_000);
+    }
+
+    #[test]
+    fn test_max_amount_blocks_every_mint_path_above_the_cap() {
+        let env = Env::default();
+        let (admin, lt_id, pt_id) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_id);
+        let pt_client = progress_tracker::ProgressTrackerClient::new(&env, &pt_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let beneficiary = Address::generate(&env);
+        let course_id = Symbol::new(&env, "rust_101");
+        let quiz_ids = [
+            Symbol::new(&env, "quiz_1"),
+            Symbol::new(&env, "quiz_2"),
+            Symbol::new(&env, "quiz_3"),
+        ];
+        create_course_with_quiz_scores(
+            &env,
+            &pt_client,
+            &learner,
+            &course_id,
+            &quiz_ids,
+            &[80, 80, 80],
+        );
+        client.create_vesting(&beneficiary, &10_000, &1_000, &1_000);
+        env.ledger().with_mut(|li| li.timestamp = 2_000);
+
+        client.set_transfer_restriction(&TransferRestriction::MaxAmount(5_000));
+
+        // Admin mint above the cap is rejected; at the cap it succeeds.
+        assert!(client.try_mint(&admin, &learner, &6_000).is_err());
+        client.mint(&admin, &learner, &5_000);
+        assert_eq!(client.balance(&learner), 5_000);
+
+        // An 8_000 reward claim exceeds the cap and is not marked claimed.
+        assert!(client
+            .try_claim_reward(&learner, &course_id, &quiz_ids[0])
+            .is_err());
+        assert_eq!(client.balance(&learner), 5_000);
+        assert_eq!(client.get_claim_history(&learner).len(), 0);
+
+        // The estimate mirrors the restriction check.
+        let estimate = client.estimate_claim_gas(&learner, &course_id, &quiz_ids[0]);
+        assert!(!estimate.would_succeed);
+        assert_eq!(
+            estimate.failure_reason,
+            SorobanString::from_str(&env, "reward exceeds maximum transfer amount")
+        );
+
+        // Each batch reward exceeds the cap, so the batch mints nothing.
+        let mut batch = Vec::new(&env);
+        batch.push_back(quiz_ids[1].clone());
+        batch.push_back(quiz_ids[2].clone());
+        assert_eq!(client.batch_claim_reward(&learner, &course_id, &batch).len(), 0);
+        assert_eq!(client.balance(&learner), 5_000);
+
+        // The fully-vested 10_000 claim exceeds the cap and stays claimable.
+        assert!(client.try_claim_vested(&beneficiary).is_err());
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 0);
+        assert_eq!(client.balance(&beneficiary), 0);
+    }
+
+    #[test]
+    fn test_cooldown_does_not_block_mint_paths() {
+        // Cooldown paces outgoing transfers; minting/claiming is not an
+        // outgoing transfer by the recipient, so it stays exempt (#718).
+        let env = Env::default();
+        let (admin, lt_id, pt_id) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_id);
+        let pt_client = progress_tracker::ProgressTrackerClient::new(&env, &pt_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let beneficiary = Address::generate(&env);
+        let course_id = Symbol::new(&env, "rust_101");
+        let quiz_ids = [
+            Symbol::new(&env, "quiz_1"),
+            Symbol::new(&env, "quiz_2"),
+            Symbol::new(&env, "quiz_3"),
+        ];
+        create_course_with_quiz_scores(
+            &env,
+            &pt_client,
+            &learner,
+            &course_id,
+            &quiz_ids,
+            &[80, 80, 80],
+        );
+        client.create_vesting(&beneficiary, &10_000, &1_000, &1_000);
+        env.ledger().with_mut(|li| li.timestamp = 2_000);
+
+        client.set_transfer_restriction(&TransferRestriction::Cooldown(1_000));
+
+        client.mint(&admin, &learner, &100);
+        client.claim_reward(&learner, &course_id, &quiz_ids[0]);
+        let mut batch = Vec::new(&env);
+        batch.push_back(quiz_ids[1].clone());
+        batch.push_back(quiz_ids[2].clone());
+        assert_eq!(client.batch_claim_reward(&learner, &course_id, &batch).len(), 2);
+        assert_eq!(client.balance(&learner), 100 + 3 * 8_000);
+
+        client.claim_vested(&beneficiary);
+        assert_eq!(client.balance(&beneficiary), 10_000);
     }
 
     #[test]
@@ -4952,6 +5324,63 @@ mod tests {
         assert_eq!(r1.quiz_id, q2);
         assert_eq!(r1.amount, 8500);
         assert_eq!(r1.timestamp, 3000);
+    }
+
+    #[test]
+    fn test_batch_claim_reward_appends_history_after_existing_records_in_order() {
+        // #721: the batch buffers its history records and writes them
+        // once; contents and order must match per-quiz appending,
+        // including after a record from an earlier single claim.
+        let env = Env::default();
+        let (_admin, lt_contract_id, pt_contract_id) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        let pt_client = progress_tracker::ProgressTrackerClient::new(&env, &pt_contract_id);
+
+        let learner = Address::generate(&env);
+        env.mock_all_auths();
+
+        let course_id = Symbol::new(&env, "batch_course");
+        let quiz_ids = [
+            Symbol::new(&env, "q1"),
+            Symbol::new(&env, "q2"),
+            Symbol::new(&env, "q3"),
+            Symbol::new(&env, "q4"),
+        ];
+        create_course_with_quiz_scores(
+            &env,
+            &pt_client,
+            &learner,
+            &course_id,
+            &quiz_ids,
+            &[70, 80, 90, 100],
+        );
+
+        env.ledger().with_mut(|li| li.timestamp = 1_000);
+        client.claim_reward(&learner, &course_id, &quiz_ids[0]);
+        assert_eq!(client.get_claim_history(&learner).len(), 1);
+
+        env.ledger().with_mut(|li| li.timestamp = 2_000);
+        let mut batch = Vec::new(&env);
+        for quiz_id in &quiz_ids[1..] {
+            batch.push_back(quiz_id.clone());
+        }
+        assert_eq!(client.batch_claim_reward(&learner, &course_id, &batch).len(), 3);
+
+        let history = client.get_claim_history(&learner);
+        assert_eq!(history.len(), 4);
+        let expected = [
+            (&quiz_ids[0], 7_000, 1_000),
+            (&quiz_ids[1], 8_000, 2_000),
+            (&quiz_ids[2], 9_000, 2_000),
+            (&quiz_ids[3], 10_000, 2_000),
+        ];
+        for (record, (quiz_id, amount, timestamp)) in history.iter().zip(expected) {
+            assert_eq!(record.course_id, course_id);
+            assert_eq!(&record.quiz_id, quiz_id);
+            assert_eq!(record.amount, amount);
+            assert_eq!(record.timestamp, timestamp);
+        }
+        assert_eq!(client.balance(&learner), 34_000);
     }
 
     // ── #525: increase_allowance and decrease_allowance unit tests ───────────

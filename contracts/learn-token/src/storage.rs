@@ -858,6 +858,11 @@ pub fn prune_snapshots(env: &Env, older_than_ledger: u32) -> u32 {
         }
     }
 
+    // Persist the surviving ledger index exactly once (#720). The
+    // `SnapshotLedgers` entry is removed (and the storage counter
+    // decremented) only when pruning actually emptied it; a partial prune
+    // rewrites it with the survivors, and a prune that removed nothing
+    // leaves it untouched instead of rewriting the identical value.
     if remaining_ledgers.len() != ledgers.len() {
         if remaining_ledgers.is_empty() {
             env.storage().persistent().remove(&TokenDataKey::SnapshotLedgers);
@@ -865,17 +870,6 @@ pub fn prune_snapshots(env: &Env, older_than_ledger: u32) -> u32 {
         } else {
             env.storage().persistent().set(&TokenDataKey::SnapshotLedgers, &remaining_ledgers);
         }
-    }
-
-    if remaining_ledgers.is_empty() {
-        env.storage()
-            .persistent()
-            .remove(&TokenDataKey::SnapshotLedgers);
-        track_entry_removed(env);
-    } else {
-        env.storage()
-            .persistent()
-            .set(&TokenDataKey::SnapshotLedgers, &remaining_ledgers);
     }
 
     removed_count
@@ -1015,6 +1009,24 @@ pub fn get_claim_history(env: &Env, learner: &Address) -> Vec<ClaimRecord> {
 /// History is append-only: entries are never modified or removed, which is
 /// safe because `claim_reward` rejects double-claims before reaching here.
 pub fn append_claim_record(env: &Env, learner: &Address, record: &ClaimRecord) {
+    let mut records = Vec::new(env);
+    records.push_back(record.clone());
+    append_claim_records(env, learner, &records);
+}
+
+/// Append several claims to a learner's history in a single storage
+/// write (#721).
+///
+/// `batch_claim_reward` buffers the records for every quiz it mints and
+/// persists them through here once, instead of re-reading and rewriting
+/// the whole history Vec (plus a TTL bump) per quiz. Records land in the
+/// order given, after any existing history, exactly as repeated
+/// `append_claim_record` calls would have left them. An empty `records`
+/// is a no-op and creates no entry.
+pub fn append_claim_records(env: &Env, learner: &Address, records: &Vec<ClaimRecord>) {
+    if records.is_empty() {
+        return;
+    }
     let data_key = TokenDataKey::ClaimHistory(learner.clone());
     let is_new = !env.storage().persistent().has(&data_key);
     let mut history: Vec<ClaimRecord> = env
@@ -1022,7 +1034,9 @@ pub fn append_claim_record(env: &Env, learner: &Address, record: &ClaimRecord) {
         .persistent()
         .get(&data_key)
         .unwrap_or_else(|| Vec::new(env));
-    history.push_back(record.clone());
+    for record in records.iter() {
+        history.push_back(record);
+    }
     env.storage().persistent().set(&data_key, &history);
     env.storage().persistent().extend_ttl(
         &data_key,
