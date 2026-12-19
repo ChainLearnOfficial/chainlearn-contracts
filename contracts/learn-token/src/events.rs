@@ -277,6 +277,21 @@ pub fn vesting_claimed(
         .publish(topics, (claimed_amount, total_claimed));
 }
 
+/// Emitted when an admin cancels a vesting schedule (#729).
+///
+/// Topics: ["vesting_cancelled", beneficiary]
+/// Data: (forfeited_amount, vested_amount)
+pub fn vesting_cancelled(
+    env: &Env,
+    beneficiary: &Address,
+    forfeited_amount: i128,
+    vested_amount: i128,
+) {
+    let topics = (Symbol::new(env, "vesting_cancelled"), beneficiary.clone());
+    env.events()
+        .publish(topics, (forfeited_amount, vested_amount));
+}
+
 /// Emitted when a governance proposal is created (#226).
 ///
 /// Topics: ["proposal_created"]
