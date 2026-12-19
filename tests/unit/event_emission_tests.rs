@@ -7,10 +7,10 @@
 
 use credential_nft::{CredentialNft, CredentialNftClient};
 use learn_token::{AdminRole, LearnTokenClient};
-use progress_tracker::{ProgressTracker, ProgressTrackerClient};
+use progress_tracker::{AchievementType, ProgressTracker, ProgressTrackerClient};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
-    Address, Env, IntoVal, String as SorobanString, Symbol, Vec,
+    Address, Bytes, BytesN, Env, IntoVal, String as SorobanString, Symbol, Vec,
 };
 
 // ── Progress Tracker Events ─────────────────────────────────────────────────
@@ -412,6 +412,95 @@ mod progress_tracker_events {
                 )
             ]
         );
+    }
+
+    #[test]
+    fn test_update_course_version_emits_course_version_updated_event() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let course_id = create_course(&env, &client);
+        client.update_course_version(&course_id, &2);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (
+                        Symbol::new(&env, "course_version_updated"),
+                        course_id.clone()
+                    )
+                        .into_val(&env),
+                    (2u32,).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_perfect_quiz_score_emits_achievement_earned_event() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        // Two modules/quizzes so a single perfect quiz does not also flip
+        // credential eligibility, keeping achievement_earned the last event.
+        let course_id = create_course(&env, &client);
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+
+        env.ledger().with_mut(|l| l.timestamp = 55555);
+        client.submit_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1"), &100);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        let (_, topics, data) = last;
+
+        let topics_vec: soroban_sdk::Vec<soroban_sdk::Val> = topics.clone();
+        assert_eq!(topics_vec.len(), 2);
+        let event_name: Symbol = topics_vec.get(0).unwrap().into_val(&env);
+        let topic_learner: Address = topics_vec.get(1).unwrap().into_val(&env);
+        assert_eq!(event_name, Symbol::new(&env, "achievement_earned"));
+        assert_eq!(topic_learner, learner);
+
+        let data_vec: soroban_sdk::Vec<soroban_sdk::Val> = data.into_val(&env);
+        assert_eq!(data_vec.len(), 3);
+        let data_achievement: AchievementType = data_vec.get(0).unwrap().into_val(&env);
+        let data_course: Option<Symbol> = data_vec.get(1).unwrap().into_val(&env);
+        let data_timestamp: u64 = data_vec.get(2).unwrap().into_val(&env);
+        assert_eq!(data_achievement, AchievementType::PerfectScore);
+        assert_eq!(data_course, Some(course_id));
+        assert_eq!(data_timestamp, 55555);
+    }
+
+    #[test]
+    fn test_upgrade_emits_upgraded_event() {
+        let env = Env::default();
+        let (admin, contract_id) = setup(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let new_wasm_hash = env.deployer().upload_contract_wasm(Bytes::from_slice(&env, &[]));
+        client.upgrade(&admin, &new_wasm_hash);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        let (_, topics, data) = last;
+
+        assert_eq!(topics, (Symbol::new(&env, "upgraded"),).into_val(&env));
+        let data_vec: soroban_sdk::Vec<soroban_sdk::Val> = data.into_val(&env);
+        assert_eq!(data_vec.len(), 2);
+        let event_hash: BytesN<32> = data_vec.get(0).unwrap().into_val(&env);
+        let event_version: u32 = data_vec.get(1).unwrap().into_val(&env);
+        assert_eq!(event_hash, new_wasm_hash);
+        assert_eq!(event_version, 1);
     }
 
     #[test]
@@ -1126,5 +1215,31 @@ mod credential_nft_events {
         assert_eq!(data_vec.len(), 1);
         let data_expiry: u32 = data_vec.get(0).unwrap().into_val(&env);
         assert_eq!(data_expiry, 5_000);
+    }
+
+    #[test]
+    fn test_upgrade_emits_upgraded_event() {
+        let env = Env::default();
+        let (admin, contract_id, _tracker_id) = setup(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let new_wasm_hash = env.deployer().upload_contract_wasm(Bytes::from_slice(&env, &[]));
+        client.schedule_upgrade(&admin, &new_wasm_hash);
+        let delay = client.admin_transfer_delay();
+        env.ledger().with_mut(|l| l.timestamp = delay);
+        client.upgrade(&admin, &new_wasm_hash);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        let (_, topics, data) = last;
+
+        assert_eq!(topics, (Symbol::new(&env, "upgraded"),).into_val(&env));
+        let data_vec: soroban_sdk::Vec<soroban_sdk::Val> = data.into_val(&env);
+        assert_eq!(data_vec.len(), 2);
+        let event_hash: BytesN<32> = data_vec.get(0).unwrap().into_val(&env);
+        let event_version: u32 = data_vec.get(1).unwrap().into_val(&env);
+        assert_eq!(event_hash, new_wasm_hash);
+        assert_eq!(event_version, 1);
     }
 }
