@@ -109,7 +109,11 @@ pub fn get_credentials_for(env: &Env, learner: &Address, start: u32, limit: u32)
 /// * `learner` - The learner address
 ///
 /// # Returns
-/// The total number of credentials the learner holds, revoked ones included.
+/// The number of active (non-revoked) credentials the learner holds.
+///
+/// Revoked credentials are pruned from the learner index (#104), so they are
+/// not counted here. Lifetime issuance is `get_total_credentials_count`, and
+/// the revoked IDs are discoverable through `credential_revoked` events (#742).
 pub fn get_credential_count(env: &Env, learner: &Address) -> u32 {
     learner_credentials(env, learner).len()
 }
@@ -192,6 +196,16 @@ fn revoke_and_prune(env: &Env, credential_id: u64) -> Result<(Address, Credentia
             revoked_at: env.ledger().timestamp(),
             revoked_by: admin.clone(),
         },
+    );
+
+    // Remember the revocation per (learner, course). The CourseCredential
+    // dedup key is removed below, so without this marker generate_certificate
+    // would fall back to tracker eligibility and could still certify a revoked
+    // learner (#741). Cleared again when a new credential is minted (mint.rs).
+    crate::metadata::write_entry(
+        env,
+        &CredentialDataKey::CourseRevoked(info.learner.clone(), info.course_id.clone()),
+        &true,
     );
 
     // #104 — prune from learner's credential list and course credential index
@@ -334,6 +348,6 @@ pub fn renew_credential(env: &Env, credential_id: u64, new_expiry: u32) -> Resul
     info.expires_at = new_expiry;
     crate::metadata::write_entry(env, &CredentialDataKey::Credential(credential_id), &info);
 
-    crate::events::credential_renewed(env, credential_id, new_expiry);
+    crate::events::credential_renewed(env, &admin, credential_id, new_expiry);
     Ok(())
 }
