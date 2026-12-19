@@ -1234,7 +1234,7 @@ mod credential_unit_tests {
         let id2 = client.mint_credential(&admin, &learner2, &course, &85, &uri);
         let id3 = client.mint_credential(&admin, &learner3, &course, &90, &uri);
 
-        let creds = client.get_credentials_by_course(&course);
+        let creds = client.get_credentials_by_course(&course, &0, &50);
         assert_eq!(creds.len(), 3);
         // The reverse lookup mirrors mint order, so callers can rely on a
         // stable, deterministic listing.
@@ -1263,13 +1263,13 @@ mod credential_unit_tests {
         let id_a2 = client.mint_credential(&admin, &other_learner, &course_a, &90, &uri);
         let id_b = client.mint_credential(&admin, &learner, &course_b, &75, &uri);
 
-        let a_creds = client.get_credentials_by_course(&course_a);
+        let a_creds = client.get_credentials_by_course(&course_a, &0, &50);
         assert_eq!(a_creds.len(), 2);
         assert!(a_creds.contains(id_a1));
         assert!(a_creds.contains(id_a2));
         assert!(!a_creds.contains(id_b));
 
-        let b_creds = client.get_credentials_by_course(&course_b);
+        let b_creds = client.get_credentials_by_course(&course_b, &0, &50);
         assert_eq!(b_creds.len(), 1);
         assert_eq!(b_creds.get(0).unwrap(), id_b);
     }
@@ -1297,9 +1297,9 @@ mod credential_unit_tests {
         );
         create_course(&env, &tracker_id, &empty_course);
 
-        assert_eq!(client.get_credentials_by_course(&empty_course).len(), 0);
+        assert_eq!(client.get_credentials_by_course(&empty_course, &0, &50).len(), 0);
         // The unrelated course's credential is unaffected by the empty query.
-        assert_eq!(client.get_credentials_by_course(&other_course).len(), 1);
+        assert_eq!(client.get_credentials_by_course(&other_course, &0, &50).len(), 1);
     }
 
     #[test]
@@ -1326,7 +1326,7 @@ mod credential_unit_tests {
 
         // Revoking one credential prunes exactly that id from the course
         // index (#104); the surviving credentials stay listed.
-        let creds = client.get_credentials_by_course(&course);
+        let creds = client.get_credentials_by_course(&course, &0, &50);
         assert_eq!(creds.len(), 2);
         assert!(creds.contains(id1));
         assert!(!creds.contains(id2));
@@ -1349,14 +1349,14 @@ mod credential_unit_tests {
 
         let id1 = client.mint_credential(&admin, &learner1, &course, &80, &uri);
         let id2 = client.mint_credential(&admin, &learner2, &course, &85, &uri);
-        assert_eq!(client.get_credentials_by_course(&course).len(), 2);
+        assert_eq!(client.get_credentials_by_course(&course, &0, &50).len(), 2);
 
         client.revoke_credential(&id1);
         client.revoke_credential(&id2);
 
         // Every id pruned leaves the index empty rather than a list of stale
         // revoked entries.
-        assert_eq!(client.get_credentials_by_course(&course).len(), 0);
+        assert_eq!(client.get_credentials_by_course(&course, &0, &50).len(), 0);
         // The global issued counter is untouched by revocation.
         assert_eq!(client.get_total_credentials_count(), 2);
     }
@@ -1622,8 +1622,8 @@ mod credential_unit_tests {
         );
 
         let before = client.get_storage_size();
-        let _ = client.get_credentials_by_course(&course);
-        let _ = client.get_credentials_by_course(&Symbol::new(&env, "unknown_course"));
+        let _ = client.get_credentials_by_course(&course, &0, &50);
+        let _ = client.get_credentials_by_course(&Symbol::new(&env, "unknown_course", &0, &50));
         assert_eq!(
             client.get_storage_size(),
             before,

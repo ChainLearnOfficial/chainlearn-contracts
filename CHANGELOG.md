@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Breaking Changes
+- credential-nft `initialize()` now requires authorization from `admin`, and rejects the
+  zero address with `InvalidAddress` (#734). Deployment scripts must sign the call with the admin key.
+- credential-nft `accept_admin()` revokes the outgoing admin's `Admin`, `Minter` and `Pauser`
+  role entries. Integrations that relied on the previous admin keeping roles must re-grant them (#735).
+- learn-token `snapshot()` and `record_balance_snapshot()` accept any ledger height that is not in
+  the future, instead of only the current ledger (#732). Errors are now `InvalidSnapshot` instead of `ExpirationInPast`.
 - learn-token and credential-nft now return distinct `ContractError` variants for pause, restriction, allowance, governance, admin-transfer, and mint failures that previously reused unrelated variants (#726, #743). New variants are appended at the end of each enum, so existing discriminants are unchanged, but integrations matching on the old values (for example `AlreadyInitialized` from pause/unpause, `NotFound` from mint eligibility checks, or `NotAuthorized` from zero-address checks) must be updated.
 
 ### Changed
@@ -18,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - progress-tracker `find_quiz_score` returns `Option<u32>` without trapping, for cross-contract callers (#755)
+- credential-nft `contract_initialized`, `admin_transfer_delay_set` events, and a
+  `role_granted` event for the initial Admin role grant (#746)
 - `.github/PULL_REQUEST_TEMPLATE.md` mirroring the `CONTRIBUTING.md` pull request
   requirements (summary, changes, testing, breaking changes, security checklist) (#565)
 - Gas benchmark regression check in CI: `scripts/estimate-gas.sh` now compares

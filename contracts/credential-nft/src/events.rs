@@ -5,7 +5,7 @@
 //! home here, so `pause`/`unpause` were the only admin operations in
 //! this contract that monitoring tooling could not observe.
 
-use soroban_sdk::{Address, Env, Symbol};
+use soroban_sdk::{Address, BytesN, Env, Symbol};
 
 use crate::metadata::AdminRole;
 
@@ -195,6 +195,34 @@ pub fn unpaused(env: &Env, admin: &Address, timestamp: u64) {
 ///
 /// Topics: ["admin_transfer_initiated", new_admin]
 /// Data: (current_admin, initiated_at, accept_after)
+/// A delayed Admin-role grant was scheduled (#736).
+pub fn admin_grant_initiated(env: &Env, current_admin: &Address, address: &Address, initiated_at: u64) {
+    env.events().publish(
+        (Symbol::new(env, "admin_grant_initiated"), address.clone()),
+        (current_admin.clone(), initiated_at),
+    );
+}
+
+/// A pending Admin-role grant was cancelled (#736).
+pub fn admin_grant_cancelled(env: &Env, current_admin: &Address) {
+    env.events()
+        .publish((Symbol::new(env, "admin_grant_cancelled"),), current_admin.clone());
+}
+
+/// A code upgrade was scheduled (#737).
+pub fn upgrade_scheduled(env: &Env, current_admin: &Address, wasm_hash: &BytesN<32>, initiated_at: u64) {
+    env.events().publish(
+        (Symbol::new(env, "upgrade_scheduled"),),
+        (current_admin.clone(), wasm_hash.clone(), initiated_at),
+    );
+}
+
+/// A pending code upgrade was cancelled (#737).
+pub fn upgrade_cancelled(env: &Env, current_admin: &Address) {
+    env.events()
+        .publish((Symbol::new(env, "upgrade_cancelled"),), current_admin.clone());
+}
+
 pub fn admin_transfer_initiated(
     env: &Env,
     current_admin: &Address,
@@ -235,6 +263,35 @@ pub fn admin_transfer_cancelled(env: &Env, current_admin: &Address, new_admin: &
         new_admin.clone(),
     );
     env.events().publish(topics, (current_admin.clone(),));
+}
+
+/// Emitted once when the contract is initialized (#746).
+///
+/// Topics: ["contract_initialized", admin]
+/// Data: (admin, progress_tracker, timestamp)
+pub fn contract_initialized(
+    env: &Env,
+    admin: &Address,
+    progress_tracker: &Address,
+    timestamp: u64,
+) {
+    let topics = (Symbol::new(env, "contract_initialized"), admin.clone());
+    env.events().publish(
+        topics,
+        (admin.clone(), progress_tracker.clone(), timestamp),
+    );
+}
+
+/// Emitted when the admin-transfer delay is changed (#746).
+///
+/// A shorter delay shrinks the window the timelock gives monitors to react, so
+/// changes are emitted with the previous and new values.
+///
+/// Topics: ["admin_transfer_delay_set", admin]
+/// Data: (old_delay, new_delay), both in seconds
+pub fn admin_transfer_delay_set(env: &Env, admin: &Address, old_delay: u64, new_delay: u64) {
+    let topics = (Symbol::new(env, "admin_transfer_delay_set"), admin.clone());
+    env.events().publish(topics, (old_delay, new_delay));
 }
 
 // ── Role Management Events (#551) ────────────────────────────────────────────

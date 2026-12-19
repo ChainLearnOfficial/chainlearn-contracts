@@ -5502,6 +5502,88 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_get_learner_stats_edge_cases() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let zero_learner = Address::generate(&env);
+        let perfect_learner = Address::generate(&env);
+
+        for i in 0..10u32 {
+            let cid = match i {
+                0 => Symbol::new(&env, "c0"),
+                1 => Symbol::new(&env, "c1"),
+                2 => Symbol::new(&env, "c2"),
+                3 => Symbol::new(&env, "c3"),
+                4 => Symbol::new(&env, "c4"),
+                5 => Symbol::new(&env, "c5"),
+                6 => Symbol::new(&env, "c6"),
+                7 => Symbol::new(&env, "c7"),
+                8 => Symbol::new(&env, "c8"),
+                _ => Symbol::new(&env, "c9"),
+            };
+            let mods = soroban_sdk::vec![&env, Symbol::new(&env, "m1")];
+            let quizzes = soroban_sdk::vec![&env, Symbol::new(&env, "q1")];
+            client.create_course(&cid, &mods, &quizzes);
+            client.enroll(&learner, &cid);
+            client.submit_quiz_score(&learner, &cid, &Symbol::new(&env, "q1"), &(if i == 0 { 81 } else { 80 }));
+        }
+        let stats = client.get_learner_stats(&learner);
+        assert_eq!(stats.courses_enrolled, 10);
+        assert_eq!(stats.average_score, 80);
+
+        let c0 = Symbol::new(&env, "c0");
+        client.enroll(&zero_learner, &c0);
+        client.submit_quiz_score(&zero_learner, &c0, &Symbol::new(&env, "q1"), &0);
+        assert_eq!(client.get_learner_stats(&zero_learner).average_score, 0);
+
+        client.enroll(&perfect_learner, &c0);
+        client.submit_quiz_score(&perfect_learner, &c0, &Symbol::new(&env, "q1"), &100);
+        assert_eq!(client.get_learner_stats(&perfect_learner).average_score, 100);
+    }
+
+    #[test]
+    fn test_export_progress_edge_cases() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let cid = Symbol::new(&env, "many_q");
+        let mods = soroban_sdk::vec![&env, Symbol::new(&env, "m1"), Symbol::new(&env, "m2")];
+        let quizzes = soroban_sdk::vec![
+            &env,
+            Symbol::new(&env, "q0"),
+            Symbol::new(&env, "q1"),
+            Symbol::new(&env, "q2"),
+            Symbol::new(&env, "q3"),
+            Symbol::new(&env, "q4"),
+            Symbol::new(&env, "q5"),
+            Symbol::new(&env, "q6"),
+            Symbol::new(&env, "q7"),
+            Symbol::new(&env, "q8"),
+            Symbol::new(&env, "q9"),
+        ];
+        client.create_course(&cid, &mods, &quizzes);
+
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &cid);
+        client.complete_module(&learner, &cid, &Symbol::new(&env, "m1"));
+        client.submit_quiz_score(&learner, &cid, &Symbol::new(&env, "q0"), &90);
+        client.submit_quiz_score(&learner, &cid, &Symbol::new(&env, "q1"), &80);
+
+        let export = client.export_progress(&learner, &cid);
+        assert_eq!(export.total_modules, 2);
+        assert_eq!(export.modules_completed_bitmap, 1);
+        assert_eq!(export.quizzes_submitted, 2);
+        assert_eq!(export.quiz_scores.len(), 2);
+    }
+}
+
     // ── Issue #551: RBAC role enforcement ──────────────────────────────
 
     #[test]
