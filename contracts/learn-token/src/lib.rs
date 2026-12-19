@@ -87,6 +87,12 @@ pub enum ContractError {
     VotingNotEnded = 35,
     /// No votes were cast, so no winner can be recorded (#726).
     NoVotes = 36,
+    /// Token decimals must equal the shared TOKEN_DECIMALS constant (#727).
+    InvalidDecimals = 37,
+    /// No vesting schedule exists for the beneficiary (#729).
+    VestingNotFound = 38,
+    /// Vesting schedule is already fully claimed or cancelled-and-exhausted (#729).
+    VestingNotActive = 39,
 }
 
 /// Result of previewing a `claim_reward` call without executing it (#199, #214).
@@ -159,7 +165,7 @@ impl LearnToken {
     /// * `admin` - Address that has minting privileges
     /// * `name` - Token name (e.g., "ChainLearn Token")
     /// * `symbol` - Token symbol (e.g., "CLRN")
-    /// * `decimal` - Number of decimal places
+    /// * `decimal` - Number of decimal places; must equal `TOKEN_DECIMALS` (#727)
     /// * `progress_tracker` - Address of the progress-tracker contract
     /// * `max_supply` - On-chain maximum token supply cap
     pub fn initialize(
@@ -173,6 +179,14 @@ impl LearnToken {
     ) -> Result<(), ContractError> {
         if storage::is_initialized(&env) {
             return Err(ContractError::AlreadyInitialized);
+        }
+        // A zero admin can never authenticate, bricking every admin-gated function (#727).
+        if admin == chainlearn_shared::zero_address(&env) {
+            return Err(ContractError::ZeroAddress);
+        }
+        // Pin decimals to the shared constant so decimals() matches off-chain math (#727).
+        if decimal != TOKEN_DECIMALS {
+            return Err(ContractError::InvalidDecimals);
         }
         if max_supply < 0 {
             return Err(ContractError::InvalidMaxSupply);
@@ -709,7 +723,9 @@ impl LearnToken {
     /// * `owner` - Token owner (must authorize)
     /// * `spender` - Address being approved
     /// * `amount` - Allowance amount
-    /// * `expiration_ledger` - Ledger number when the allowance expires
+    /// * `expiration_ledger` - Ledger number at which the allowance expires. Expiration
+    ///   is exclusive: the allowance is spendable while the current sequence is strictly
+    ///   below `expiration_ledger`, and is expired from `expiration_ledger` onward (#730).
     pub fn approve(
         env: Env,
         owner: Address,
@@ -852,6 +868,10 @@ impl LearnToken {
         let zero_address = chainlearn_shared::zero_address(&env);
         if to == zero_address {
             return Err(ContractError::ZeroAddress);
+        }
+        // Minting to the contract itself would lock tokens irretrievably (#76, #728).
+        if to == env.current_contract_address() {
+            return Err(ContractError::TransferToContract);
         }
 
         if amount < 0 {
@@ -1491,8 +1511,12 @@ impl LearnToken {
         if new_max_supply < 0 {
             return Err(ContractError::InvalidMaxSupply);
         }
-        let current_supply = storage::get_total_supply(&env);
-        if new_max_supply < current_supply {
+        // The cap must cover circulating supply plus every unclaimed vesting
+        // commitment, so existing schedules stay payable (#729).
+        let committed = storage::get_total_supply(&env)
+            .checked_add(storage::get_vesting_reserved(&env))
+            .ok_or(ContractError::ArithmeticOverflow)?;
+        if new_max_supply < committed {
             return Err(ContractError::InvalidMaxSupply);
         }
         let old_max_supply = storage::get_max_supply(&env);
@@ -1655,6 +1679,9 @@ impl LearnToken {
     ) -> Result<(), ContractError> {
         let admin = storage::get_admin(&env);
         admin.require_auth();
+        if new_progress_tracker == chainlearn_shared::zero_address(&env) {
+            return Err(ContractError::ZeroAddress);
+        }
         storage::set_progress_tracker(&env, &new_progress_tracker);
         events::progress_tracker_updated(&env, &new_progress_tracker);
         Ok(())
@@ -1907,10 +1934,13 @@ impl LearnToken {
         let admin = storage::get_admin(&env);
         admin.require_auth();
 
-        // Zero address gate: reject vesting to zero address
-        let zero_address = chainlearn_shared::zero_address(&env);
-        if beneficiary == zero_address {
+        // Zero and contract addresses can never authenticate claim_vested,
+        // which would strand the allocation permanently (#728).
+        if beneficiary == chainlearn_shared::zero_address(&env) {
             return Err(ContractError::ZeroAddress);
+        }
+        if beneficiary == env.current_contract_address() {
+            return Err(ContractError::TransferToContract);
         }
 
         if total_amount <= 0 {
@@ -1919,9 +1949,14 @@ impl LearnToken {
         if duration_seconds == 0 {
             return Err(ContractError::NegativeAmount); // duration_seconds must be positive
         }
+        // Reserve against circulating supply AND outstanding vesting commitments
+        // so the sum of all schedules can never exceed max_supply (#729).
+        let committed = storage::get_total_supply(&env)
+            .checked_add(storage::get_vesting_reserved(&env))
+            .ok_or(ContractError::MaxSupplyExceeded)?;
         let remaining_supply = storage::get_max_supply(&env)
-            .checked_sub(storage::get_total_supply(&env))
-            .ok_or(ContractError::MaxSupplyExceeded)?; // current supply exceeds maximum supply
+            .checked_sub(committed)
+            .ok_or(ContractError::MaxSupplyExceeded)?; // commitments exceed maximum supply
         if total_amount > remaining_supply {
             return Err(ContractError::MaxSupplyExceeded); // vesting amount exceeds remaining supply capacity
         }
@@ -1937,6 +1972,7 @@ impl LearnToken {
             exhausted: false,
         };
         storage::set_vesting_schedule(&env, &beneficiary, &schedule);
+        storage::set_vesting_reserved(&env, storage::get_vesting_reserved(&env) + total_amount);
         events::vesting_created(
             &env,
             &beneficiary,
@@ -2013,9 +2049,59 @@ impl LearnToken {
         let current_balance = storage::get_balance(&env, &beneficiary);
         storage::set_balance(&env, &beneficiary, current_balance + claimable);
         storage::set_total_supply(&env, current_supply + claimable);
+        storage::set_vesting_reserved(&env, storage::get_vesting_reserved(&env) - claimable);
         storage::add_total_minted_to(&env, &beneficiary, claimable);
 
         events::vesting_claimed(&env, &beneficiary, claimable, new_claimed);
+        Ok(())
+    }
+
+    /// Cancel a beneficiary's vesting schedule. Admin only (#729).
+    ///
+    /// Tokens vested as of now remain claimable by the beneficiary; the unvested
+    /// remainder is forfeited and released from the vesting reservation. The schedule
+    /// is frozen at its vested amount by zeroing its cliff and duration, which makes
+    /// `claim_vested` treat the whole frozen total as vested. Claimed amounts are kept.
+    ///
+    /// # Errors
+    /// * `VestingNotFound` if the beneficiary has no schedule
+    /// * `VestingNotActive` if the schedule is already exhausted
+    pub fn cancel_vesting(env: Env, beneficiary: Address) -> Result<(), ContractError> {
+        Self::ensure_not_paused(&env)?;
+        let admin = storage::get_admin(&env);
+        admin.require_auth();
+
+        let schedule = storage::get_vesting_schedule(&env, &beneficiary)
+            .ok_or(ContractError::VestingNotFound)?;
+        if schedule.exhausted {
+            return Err(ContractError::VestingNotActive);
+        }
+
+        let now = env.ledger().timestamp();
+        let vested_now = if now < schedule.cliff_timestamp {
+            0
+        } else {
+            let elapsed = now - schedule.cliff_timestamp;
+            if elapsed >= schedule.duration_seconds {
+                schedule.total_amount
+            } else {
+                ((elapsed as i128) * schedule.total_amount) / (schedule.duration_seconds as i128)
+            }
+        };
+        let already_claimed = storage::get_vesting_claimed(&env, &beneficiary);
+        // Vesting is monotonic, so vested_now >= already_claimed; keep that invariant explicit.
+        let frozen_total = vested_now.max(already_claimed);
+        let forfeited = schedule.total_amount - frozen_total;
+
+        let mut frozen = schedule.clone();
+        frozen.total_amount = frozen_total;
+        frozen.cliff_timestamp = 0;
+        frozen.duration_seconds = 0;
+        frozen.exhausted = frozen_total <= already_claimed;
+        storage::set_vesting_schedule(&env, &beneficiary, &frozen);
+        storage::set_vesting_reserved(&env, storage::get_vesting_reserved(&env) - forfeited);
+
+        events::vesting_cancelled(&env, &beneficiary, forfeited, frozen_total);
         Ok(())
     }
 
@@ -3699,6 +3785,248 @@ mod tests {
         let estimate = client.estimate_claim_gas(&learner, &course_id, &quiz_id);
         assert!(estimate.would_succeed);
         assert_eq!(estimate.estimated_reward, 8500);
+    }
+
+    // ── Boundary and address hardening (#727, #728, #729, #730) ──────────
+
+    #[test]
+    fn test_initialize_rejects_zero_admin() {
+        let env = Env::default();
+        let zero = chainlearn_shared::zero_address(&env);
+        let pt = Address::generate(&env);
+        let lt_contract_id = env.register_contract(None, LearnToken);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        assert_eq!(
+            client.try_initialize(
+                &zero,
+                &SorobanString::from_str(&env, "CLearn"),
+                &SorobanString::from_str(&env, "CLRN"),
+                &TOKEN_DECIMALS,
+                &pt,
+                &1_000,
+            ),
+            Err(Ok(ContractError::ZeroAddress))
+        );
+        assert!(!client.is_initialized());
+    }
+
+    #[test]
+    fn test_initialize_rejects_non_canonical_decimals() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let pt = Address::generate(&env);
+        let lt_contract_id = env.register_contract(None, LearnToken);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        assert_eq!(
+            client.try_initialize(
+                &admin,
+                &SorobanString::from_str(&env, "CLearn"),
+                &SorobanString::from_str(&env, "CLRN"),
+                &(TOKEN_DECIMALS + 1),
+                &pt,
+                &1_000,
+            ),
+            Err(Ok(ContractError::InvalidDecimals))
+        );
+        assert!(!client.is_initialized());
+    }
+
+    #[test]
+    fn test_mint_to_contract_address_rejected() {
+        let env = Env::default();
+        let (admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        env.mock_all_auths();
+        assert_eq!(
+            client.try_mint(&admin, &lt_contract_id, &100),
+            Err(Ok(ContractError::TransferToContract))
+        );
+        assert_eq!(client.balance(&lt_contract_id), 0);
+        assert_eq!(client.total_supply(), 0);
+    }
+
+    #[test]
+    fn test_mint_to_zero_address_rejected() {
+        let env = Env::default();
+        let (admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        env.mock_all_auths();
+        let zero = chainlearn_shared::zero_address(&env);
+        assert_eq!(
+            client.try_mint(&admin, &zero, &100),
+            Err(Ok(ContractError::ZeroAddress))
+        );
+        assert_eq!(client.total_supply(), 0);
+    }
+
+    #[test]
+    fn test_create_vesting_rejects_zero_and_contract_beneficiary() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        env.mock_all_auths();
+        let zero = chainlearn_shared::zero_address(&env);
+        assert_eq!(
+            client.try_create_vesting(&zero, &1_000, &0, &1_000),
+            Err(Ok(ContractError::ZeroAddress))
+        );
+        assert_eq!(
+            client.try_create_vesting(&lt_contract_id, &1_000, &0, &1_000),
+            Err(Ok(ContractError::TransferToContract))
+        );
+        assert_eq!(client.get_vesting_schedule(&zero), None);
+        assert_eq!(client.get_vesting_schedule(&lt_contract_id), None);
+    }
+
+    #[test]
+    fn test_set_progress_tracker_rejects_zero_address() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        env.mock_all_auths();
+        let zero = chainlearn_shared::zero_address(&env);
+        assert_eq!(
+            client.try_set_progress_tracker(&zero),
+            Err(Ok(ContractError::ZeroAddress))
+        );
+    }
+
+    #[test]
+    fn test_create_vesting_rejects_over_commitment() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        env.mock_all_auths();
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let max = client.max_supply();
+        client.create_vesting(&alice, &max, &0, &1_000);
+        // Every token of the cap is already committed to alice.
+        assert_eq!(
+            client.try_create_vesting(&bob, &1, &0, &1_000),
+            Err(Ok(ContractError::MaxSupplyExceeded))
+        );
+        assert_eq!(client.get_vesting_schedule(&bob), None);
+    }
+
+    #[test]
+    fn test_set_max_supply_cannot_drop_below_vesting_commitments() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        env.mock_all_auths();
+        let alice = Address::generate(&env);
+        client.create_vesting(&alice, &10_000, &0, &1_000);
+        assert_eq!(
+            client.try_set_max_supply(&9_999),
+            Err(Ok(ContractError::InvalidMaxSupply))
+        );
+        client.set_max_supply(&10_000);
+        assert_eq!(client.max_supply(), 10_000);
+    }
+
+    #[test]
+    fn test_cancel_vesting_forfeits_unvested_and_keeps_vested() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        env.mock_all_auths();
+        let alice = Address::generate(&env);
+        client.create_vesting(&alice, &10_000, &1_000, &1_000);
+        env.ledger().with_mut(|l| l.timestamp = 1_500);
+
+        client.cancel_vesting(&alice);
+
+        // 50% was vested at cancellation; the other 50% is forfeited.
+        let sched = client.get_vesting_schedule(&alice).unwrap();
+        assert_eq!(sched.total_amount, 5_000);
+        // Time passing after cancellation does not unlock the forfeited part.
+        env.ledger().with_mut(|l| l.timestamp = 10_000);
+        client.claim_vested(&alice);
+        assert_eq!(client.get_vesting_claimed(&alice), 5_000);
+        assert_eq!(client.balance(&alice), 5_000);
+        assert_eq!(client.total_supply(), 5_000);
+        // Fully claimed: the schedule is exhausted and cannot be cancelled again.
+        assert_eq!(
+            client.try_cancel_vesting(&alice),
+            Err(Ok(ContractError::VestingNotActive))
+        );
+    }
+
+    #[test]
+    fn test_cancel_vesting_before_any_vesting_releases_full_commitment() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        env.mock_all_auths();
+        let alice = Address::generate(&env);
+        client.create_vesting(&alice, &10_000, &1_000, &1_000);
+        client.cancel_vesting(&alice);
+        // The whole 10_000 commitment is released, so the cap can drop to zero commitments.
+        client.set_max_supply(&0);
+        assert_eq!(client.max_supply(), 0);
+        env.ledger().with_mut(|l| l.timestamp = 5_000);
+        assert_eq!(
+            client.try_claim_vested(&alice),
+            Err(Ok(ContractError::AlreadyInitialized))
+        );
+    }
+
+    #[test]
+    fn test_cancel_vesting_unknown_beneficiary_rejected() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        env.mock_all_auths();
+        let nobody = Address::generate(&env);
+        assert_eq!(
+            client.try_cancel_vesting(&nobody),
+            Err(Ok(ContractError::VestingNotFound))
+        );
+    }
+
+    #[test]
+    fn test_allowance_expires_exactly_at_expiration_ledger() {
+        let env = Env::default();
+        let (admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        let owner = Address::generate(&env);
+        let spender = Address::generate(&env);
+        env.mock_all_auths();
+        client.mint(&admin, &owner, &1_000);
+
+        let expiration = env.ledger().sequence() + 10;
+        client.approve(&owner, &spender, &500, &expiration);
+
+        // One ledger before expiration: still spendable.
+        env.ledger()
+            .with_mut(|l| l.sequence_number = expiration - 1);
+        assert_eq!(client.allowance(&owner, &spender), 500);
+
+        // At expiration_ledger: expired for every reader and for spending.
+        env.ledger()
+            .with_mut(|l| l.sequence_number = expiration);
+        assert_eq!(client.allowance(&owner, &spender), 0);
+        assert!(client
+            .try_transfer_from(&spender, &owner, &admin, &100)
+            .is_err());
+        assert_eq!(client.balance(&owner), 1_000);
+    }
+
+    #[test]
+    fn test_approve_rejects_expiration_at_current_ledger() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+        env.mock_all_auths();
+        let owner = Address::generate(&env);
+        let spender = Address::generate(&env);
+        let now = env.ledger().sequence();
+        // An allowance expiring at the current ledger would already be expired.
+        assert_eq!(
+            client.try_approve(&owner, &spender, &100, &now),
+            Err(Ok(ContractError::AllowanceExpired))
+        );
     }
 
     // ── cleanup_expired_allowances (#201) ────────────────────────────────
