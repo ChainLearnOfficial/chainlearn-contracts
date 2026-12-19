@@ -442,18 +442,45 @@ impl CredentialNft {
             .unwrap_or(0)
     }
 
-    /// Get all credential IDs for a given course (reverse lookup).
+    /// Get a page of credential IDs issued for a course (reverse lookup), #740.
     ///
-    /// # Arguments
-    /// * `course_id` - The course identifier to look up
+    /// Mirrors `get_credentials_for`: `limit` must be `1..=MAX_CREDENTIALS_PAGE_SIZE`
+    /// and the page is clamped to the end of the list. Past the end it is empty.
     ///
-    /// # Returns
-    /// A vector of credential IDs issued for this course.
-    pub fn get_credentials_by_course(env: Env, course_id: Symbol) -> Vec<u64> {
-        env.storage()
+    /// # Panics
+    /// * If `limit` is zero
+    /// * If `limit` exceeds `MAX_CREDENTIALS_PAGE_SIZE`
+    pub fn get_credentials_by_course(env: Env, course_id: Symbol, start: u32, limit: u32) -> Vec<u64> {
+        if limit == 0 {
+            panic!("limit must be greater than zero");
+        }
+        if limit > chainlearn_shared::MAX_CREDENTIALS_PAGE_SIZE {
+            panic!(
+                "limit {} exceeds maximum page size {}",
+                limit,
+                chainlearn_shared::MAX_CREDENTIALS_PAGE_SIZE
+            );
+        }
+        let all: Vec<u64> = env
+            .storage()
             .persistent()
             .get(&CredentialDataKey::CourseCredentials(course_id))
-            .unwrap_or(Vec::new(&env))
+            .unwrap_or(Vec::new(&env));
+        let total = all.len();
+        if start >= total {
+            return Vec::new(&env);
+        }
+        let end = start.saturating_add(limit).min(total);
+        all.slice(start..end)
+    }
+
+    /// Number of credentials issued for a course, for paging (#740).
+    pub fn get_credentials_by_course_count(env: Env, course_id: Symbol) -> u32 {
+        env.storage()
+            .persistent()
+            .get::<_, Vec<u64>>(&CredentialDataKey::CourseCredentials(course_id))
+            .map(|v| v.len())
+            .unwrap_or(0)
     }
 
     /// Check if a credential is valid (exists and not revoked).
@@ -613,22 +640,20 @@ impl CredentialNft {
 
         let initiated_at = env.ledger().timestamp();
         let delay = Self::admin_transfer_delay(env.clone());
+        // Snapshot the deadline now so a later `set_admin_transfer_delay` cannot
+        // shorten or lengthen this transfer (#744).
+        let ready_at = initiated_at.saturating_add(delay);
         metadata::write_entry(
             &env,
             &CredentialDataKey::PendingAdmin,
             &metadata::PendingAdminTransfer {
                 new_admin: new_admin.clone(),
                 initiated_at,
+                ready_at,
             },
         );
 
-        events::admin_transfer_initiated(
-            &env,
-            &admin,
-            &new_admin,
-            initiated_at,
-            initiated_at.saturating_add(delay),
-        );
+        events::admin_transfer_initiated(&env, &admin, &new_admin, initiated_at, ready_at);
         Ok(())
     }
 
@@ -649,8 +674,8 @@ impl CredentialNft {
             .ok_or(ContractError::NotFound)?; // no pending admin transfer
         pending.new_admin.require_auth();
 
-        let delay = Self::admin_transfer_delay(env.clone());
-        let ready_at = pending.initiated_at.saturating_add(delay);
+        // The deadline fixed at initiation, not the current delay (#744).
+        let ready_at = pending.ready_at;
         if env.ledger().timestamp() < ready_at {
             return Err(ContractError::AlreadyInitialized); // admin transfer delay has not elapsed
         }
@@ -737,6 +762,9 @@ impl CredentialNft {
 
         if delay_seconds < metadata::MIN_ADMIN_TRANSFER_DELAY_SECONDS {
             return Err(ContractError::AlreadyInitialized); // below minimum delay
+        }
+        if delay_seconds > metadata::MAX_ADMIN_TRANSFER_DELAY_SECONDS {
+            return Err(ContractError::AlreadyInitialized); // above maximum delay (#744)
         }
 
         write_entry(&env, &CredentialDataKey::AdminTransferDelay, &delay_seconds);

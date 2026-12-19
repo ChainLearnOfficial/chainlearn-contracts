@@ -85,6 +85,9 @@ pub struct PendingAdminTransfer {
     pub new_admin: Address,
     /// Ledger timestamp `transfer_admin` was called.
     pub initiated_at: u64,
+    /// Earliest ledger timestamp `accept_admin` may succeed, fixed when the transfer
+    /// is initiated (#744). Later changes to the delay do not move it.
+    pub ready_at: u64,
 }
 
 /// Default delay (in seconds) a pending admin transfer must wait before it can
@@ -93,6 +96,10 @@ pub const DEFAULT_ADMIN_TRANSFER_DELAY_SECONDS: u64 = 172_800;
 /// Smallest configurable admin-transfer delay; zero would defeat the handoff
 /// guard, matching `learn-token` (#445, #546).
 pub const MIN_ADMIN_TRANSFER_DELAY_SECONDS: u64 = 3_600;
+/// Largest configurable admin-transfer delay (30 days). Without a cap a huge value
+/// makes `ready_at` saturate to `u64::MAX` and the pending transfer can never be
+/// accepted (#744).
+pub const MAX_ADMIN_TRANSFER_DELAY_SECONDS: u64 = 2_592_000;
 
 // ── Storage Size Tracking (#239) ─────────────────────────────────────────────
 //
