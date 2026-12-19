@@ -411,13 +411,15 @@ impl CredentialNft {
             .expect("not initialized");
         admin.require_auth();
 
-        // Ensure credential exists
-        if !env
+        // Ensure credential exists. A revoked credential is frozen: its display
+        // properties cannot change either (#741).
+        let info: CredentialInfo = env
             .storage()
             .persistent()
-            .has(&CredentialDataKey::Credential(credential_id))
-        {
-            return Err(ContractError::NotFound);
+            .get(&CredentialDataKey::Credential(credential_id))
+            .ok_or(ContractError::NotFound)?;
+        if info.revoked {
+            return Err(ContractError::CredentialRevoked);
         }
 
         let display = CredentialDisplay {
@@ -430,6 +432,7 @@ impl CredentialNft {
 
         events::credential_display_set(
             &env,
+            &admin,
             credential_id,
             &display.image_url,
             &display.description,
@@ -474,13 +477,18 @@ impl CredentialNft {
             .get(&CredentialDataKey::Credential(credential_id))
             .ok_or(ContractError::NotFound)?;
 
+        // A revoked credential is frozen and its metadata cannot be rewritten (#741).
+        if info.revoked {
+            return Err(ContractError::CredentialRevoked);
+        }
+
         // Validate the new URI using the same rules as mint.
         validate_metadata_uri(&env, &new_metadata_uri)?;
 
         info.metadata_uri = new_metadata_uri.clone();
         write_entry(&env, &CredentialDataKey::Credential(credential_id), &info);
 
-        events::credential_metadata_updated(&env, credential_id, &new_metadata_uri);
+        events::credential_metadata_updated(&env, &admin, credential_id, &new_metadata_uri);
         Ok(())
     }
 
@@ -575,7 +583,9 @@ impl CredentialNft {
     /// Get the total number of credentials issued across all learners (#103).
     ///
     /// This is the value of the credential ID counter, which increments on
-    /// every successful mint and is never decremented.
+    /// every successful mint and is never decremented. It therefore includes
+    /// revoked credentials. Use `get_credential_count` for active credentials
+    /// per learner (#742).
     pub fn get_total_credentials_count(env: Env) -> u64 {
         env.storage()
             .persistent()
@@ -976,6 +986,16 @@ impl CredentialNft {
     ) -> Result<Symbol, ContractError> {
         Self::ensure_not_paused(&env)?;
         learner.require_auth();
+
+        // A revoked credential blocks certificates even though the record is
+        // pruned from the indexes and the dedup key is gone (#741).
+        if env
+            .storage()
+            .persistent()
+            .has(&CredentialDataKey::CourseRevoked(learner.clone(), course_id.clone()))
+        {
+            return Err(ContractError::CredentialRevoked);
+        }
 
         let cert_key = CredentialDataKey::CertificateURI(learner.clone(), course_id.clone());
         if let Some(uri) = env.storage().persistent().get::<_, Symbol>(&cert_key) {
@@ -3265,6 +3285,195 @@ mod tests {
         let reminted_id = client.mint_credential(&admin, &learner, &course, &uri);
         assert_ne!(reminted_id, cred_id);
         assert!(client.is_credential_valid(&reminted_id));
+    }
+
+    // ── Issues #741 / #742 / #745 / #747: credential events, revocation, counts ─
+
+    #[test]
+    fn test_renewed_event_includes_admin() {
+        let env = Env::default();
+        let (admin, contract_id, tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        let learner = Address::generate(&env);
+        env.mock_all_auths();
+        env.ledger().with_mut(|l| l.sequence_number = 100);
+
+        let course_id = Symbol::new(&env, "rust_101");
+        enrolled_and_completed_with_score(&env, &tracker_id, &learner, &course_id, 80);
+        let uri = SorobanString::from_str(&env, "ipfs://Qm1234567890abcdef");
+        let cred_id = client.mint_credential(&admin, &learner, &course_id, &80, &uri);
+
+        client.renew_credential(&cred_id, &200);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            vec![&env, last],
+            vec![
+                &env,
+                (
+                    contract_id.clone(),
+                    (Symbol::new(&env, "credential_renewed"), cred_id).into_val(&env),
+                    (admin.clone(), 200u32).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_metadata_and_display_events_include_admin() {
+        let env = Env::default();
+        let (admin, contract_id, tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        let learner = Address::generate(&env);
+        env.mock_all_auths();
+
+        let course_id = Symbol::new(&env, "rust_101");
+        enrolled_and_completed_with_score(&env, &tracker_id, &learner, &course_id, 80);
+        let uri = SorobanString::from_str(&env, "ipfs://Qm1234567890abcdef");
+        let cred_id = client.mint_credential(&admin, &learner, &course_id, &80, &uri);
+
+        let new_uri = SorobanString::from_str(&env, "ipfs://Qmabcdef1234567890");
+        client.update_credential_metadata(&cred_id, &new_uri);
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            vec![&env, last],
+            vec![
+                &env,
+                (
+                    contract_id.clone(),
+                    (Symbol::new(&env, "credential_metadata_updated"), cred_id).into_val(&env),
+                    (admin.clone(), new_uri.clone()).into_val(&env),
+                )
+            ]
+        );
+
+        let image_url = Some(Symbol::new(&env, "ipfs_img"));
+        client.set_credential_display(&cred_id, &image_url, &None, &None);
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            vec![&env, last],
+            vec![
+                &env,
+                (
+                    contract_id.clone(),
+                    (Symbol::new(&env, "credential_display_set"), cred_id).into_val(&env),
+                    (admin.clone(), image_url.clone(), None::<Symbol>, None::<Symbol>)
+                        .into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_revoked_learner_cannot_generate_certificate() {
+        let env = Env::default();
+        let (admin, contract_id, tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        let learner = Address::generate(&env);
+        env.mock_all_auths();
+
+        let course_id = Symbol::new(&env, "rust_101");
+        // The tracker still reports the learner as eligible after revocation.
+        enrolled_and_completed_with_score(&env, &tracker_id, &learner, &course_id, 80);
+        let uri = SorobanString::from_str(&env, "ipfs://Qm1234567890abcdef");
+        let cred_id = client.mint_credential(&admin, &learner, &course_id, &80, &uri);
+        client.revoke_credential(&cred_id);
+
+        assert_eq!(
+            client.try_generate_certificate(&learner, &course_id),
+            Err(Ok(ContractError::CredentialRevoked))
+        );
+    }
+
+    #[test]
+    fn test_revoked_credential_metadata_and_display_are_frozen() {
+        let env = Env::default();
+        let (admin, contract_id, tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        let learner = Address::generate(&env);
+        env.mock_all_auths();
+
+        let course_id = Symbol::new(&env, "rust_101");
+        enrolled_and_completed_with_score(&env, &tracker_id, &learner, &course_id, 80);
+        let uri = SorobanString::from_str(&env, "ipfs://Qm1234567890abcdef");
+        let cred_id = client.mint_credential(&admin, &learner, &course_id, &80, &uri);
+        client.revoke_credential(&cred_id);
+
+        let new_uri = SorobanString::from_str(&env, "ipfs://Qmabcdef1234567890");
+        assert_eq!(
+            client.try_update_credential_metadata(&cred_id, &new_uri),
+            Err(Ok(ContractError::CredentialRevoked))
+        );
+        assert_eq!(
+            client.try_set_credential_display(&cred_id, &None, &None, &None),
+            Err(Ok(ContractError::CredentialRevoked))
+        );
+    }
+
+    #[test]
+    fn test_credential_counts_reconcile_after_revocation() {
+        let env = Env::default();
+        let (admin, contract_id, tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        let learner = Address::generate(&env);
+        env.mock_all_auths();
+
+        let uri = SorobanString::from_str(&env, "ipfs://Qm1234567890abcdef");
+        let course_a = Symbol::new(&env, "course_a");
+        let course_b = Symbol::new(&env, "course_b");
+        let course_c = Symbol::new(&env, "course_c");
+        enrolled_and_completed_with_score(&env, &tracker_id, &learner, &course_a, 80);
+        enrolled_and_completed_with_score(&env, &tracker_id, &learner, &course_b, 80);
+        enrolled_and_completed_with_score(&env, &tracker_id, &learner, &course_c, 80);
+        let id_a = client.mint_credential(&admin, &learner, &course_a, &80, &uri);
+        let id_b = client.mint_credential(&admin, &learner, &course_b, &80, &uri);
+        let id_c = client.mint_credential(&admin, &learner, &course_c, &80, &uri);
+        assert_eq!(client.get_total_credentials_count(), 3);
+
+        client.revoke_credential(&id_b);
+
+        // Active per learner excludes the revoked credential; lifetime total does not.
+        let minted_for_learner = 3u32;
+        let active = client.get_credential_count(&learner);
+        let revoked_for_learner = minted_for_learner - active;
+        assert_eq!(active, 2);
+        assert_eq!(revoked_for_learner, 1);
+        assert_eq!(client.get_total_credentials_count(), 3);
+
+        let listed = client.get_credentials_for(&learner, &0, &10);
+        assert_eq!(listed.len(), 2);
+        assert!(listed.first_index_of(id_a).is_some());
+        assert!(listed.first_index_of(id_c).is_some());
+        assert!(listed.first_index_of(id_b).is_none());
+
+        // The revoked record stays readable by ID and is not valid.
+        assert!(client.verify_credential(&id_b).revoked);
+        assert!(!client.is_credential_valid(&id_b));
+    }
+
+    #[test]
+    fn test_credential_valid_at_expiry_boundary() {
+        let env = Env::default();
+        let (admin, contract_id, tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        let learner = Address::generate(&env);
+        env.mock_all_auths();
+        env.ledger().with_mut(|l| l.sequence_number = 100);
+
+        let course_id = Symbol::new(&env, "rust_101");
+        enrolled_and_completed_with_score(&env, &tracker_id, &learner, &course_id, 80);
+        let uri = SorobanString::from_str(&env, "ipfs://Qm1234567890abcdef");
+        let cred_id = client.mint_credential(&admin, &learner, &course_id, &80, &uri);
+        // expires_at is a ledger sequence, not a timestamp (#745).
+        client.renew_credential(&cred_id, &150);
+
+        env.ledger().with_mut(|l| l.sequence_number = 150);
+        assert!(client.is_credential_valid(&cred_id));
+        env.ledger().with_mut(|l| l.sequence_number = 151);
+        assert!(!client.is_credential_valid(&cred_id));
     }
 
     // ── Issues #736 / #737: timelocks on Admin grants and upgrades ──────────
