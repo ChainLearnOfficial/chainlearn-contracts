@@ -57,6 +57,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unused `check_allowance_expired_readonly` helper in learn-token storage (#344)
 
 ### Fixed
+- learn-token: `WhitelistOnly` and `MaxAmount` transfer restrictions now also
+  apply to every mint path (`mint`, `claim_reward`, `batch_claim_reward`,
+  `claim_vested`), so they can no longer be bypassed by minting; `Cooldown`
+  remains transfer-only (#718)
+- learn-token: `estimate_claim_gas` now reports `would_succeed: false` with a
+  "contract paused" reason while the contract is paused, matching
+  `claim_reward` (#719)
+- learn-token: `prune_snapshots` no longer removes the `SnapshotLedgers`
+  entry (and decrements the storage counter) twice on a full prune, or
+  rewrites it when nothing was pruned (#720)
+- learn-token: `batch_claim_reward` now buffers claim-history records and
+  persists them in one `ClaimHistory` write per batch instead of rewriting
+  the history Vec per quiz (#721)
 - credential-nft no longer declares `is_paused`/`require_not_paused`/`emergency_pause`/`unpause` twice, which broke compilation of the whole workspace (#475)
 - `test_set_course_difficulty_emits_event` compares the event payload field-by-field instead of comparing `Val`s, which is not supported by the Soroban SDK
 - `create_course_and_submit_quiz` test helpers now complete the course module before submitting a quiz, so credential-mint error-message tests reach the panic under test instead of failing the eligibility gate (#479)
