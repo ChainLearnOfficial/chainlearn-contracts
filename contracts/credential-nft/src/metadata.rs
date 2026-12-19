@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, Env, IntoVal, String as SorobanString, Symbol, Val, Vec};
+use soroban_sdk::{contracttype, Address, BytesN, Env, IntoVal, String as SorobanString, Symbol, Val, Vec};
 
 /// Role-based access control roles, matching learn-token (#551).
 #[contracttype]
@@ -75,6 +75,12 @@ pub enum CredentialDataKey {
     AdminTransferDelay,
     /// Role assignments per address (#551).
     Role(RoleKey),
+    /// Who revoked a credential and when (#749).
+    RevocationRecord(u64),
+    /// In-flight delayed Admin-role grant, absent when none is pending (#736).
+    PendingAdminGrant,
+    /// In-flight delayed code upgrade, absent when none is pending (#737).
+    PendingUpgrade,
 }
 
 /// An admin transfer that has been initiated but not yet accepted (#423).
@@ -86,6 +92,41 @@ pub struct PendingAdminTransfer {
     /// Ledger timestamp `transfer_admin` was called.
     pub initiated_at: u64,
 }
+
+/// A delayed Admin-role grant (#736). It waits the admin-transfer delay.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingAdminGrant {
+    /// The address that will receive the Admin role on finalization.
+    pub address: Address,
+    /// Ledger timestamp `grant_role` was called with `Admin`.
+    pub initiated_at: u64,
+}
+
+/// A delayed code upgrade (#737). It waits the admin-transfer delay.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingUpgrade {
+    /// The uploaded wasm hash that `upgrade` will install.
+    pub wasm_hash: BytesN<32>,
+    /// Ledger timestamp `schedule_upgrade` was called.
+    pub initiated_at: u64,
+}
+
+/// Who revoked a credential and when (#749).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevocationRecord {
+    /// Ledger timestamp, in seconds, of the revocation.
+    pub revoked_at: u64,
+    /// The admin that revoked the credential.
+    pub revoked_by: Address,
+}
+
+/// Maximum credential IDs kept in one learner or course index (#739). Each
+/// mint and revoke rewrites the whole index, so it must stay under the ledger
+/// entry size limit.
+pub const MAX_CREDENTIALS_PER_INDEX: u32 = 1_000;
 
 /// Default delay (in seconds) a pending admin transfer must wait before it can
 /// be accepted, matching `learn-token`. 172_800s = 48 hours (#423).

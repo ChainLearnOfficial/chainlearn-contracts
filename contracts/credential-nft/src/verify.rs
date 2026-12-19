@@ -184,6 +184,15 @@ fn revoke_and_prune(env: &Env, credential_id: u64) -> Result<(Address, Credentia
     // Kept in sync with `info.revoked` so `is_credential_valid` can check
     // revocation without deserializing the full `CredentialInfo` (#109).
     crate::metadata::write_entry(env, &CredentialDataKey::Revoked(credential_id), &true);
+    // Revocation attribution (#749): when and by whom.
+    crate::metadata::write_entry(
+        env,
+        &CredentialDataKey::RevocationRecord(credential_id),
+        &crate::metadata::RevocationRecord {
+            revoked_at: env.ledger().timestamp(),
+            revoked_by: admin.clone(),
+        },
+    );
 
     // #104 — prune from learner's credential list and course credential index
     remove_id_from_list(
@@ -213,7 +222,13 @@ fn remove_id_from_list(env: &Env, key: &CredentialDataKey, credential_id: u64) {
     let mut list: Vec<u64> = env.storage().persistent().get(key).unwrap_or(Vec::new(env));
     if let Some(pos) = list.first_index_of(credential_id) {
         list.remove(pos);
-        crate::metadata::write_entry(env, key, &list);
+        // Drop the key once its last ID is pruned, so emptied indexes do not
+        // keep taking storage and rent (#739).
+        if list.is_empty() {
+            crate::metadata::remove_entry(env, key);
+        } else {
+            crate::metadata::write_entry(env, key, &list);
+        }
     }
 }
 
@@ -245,6 +260,10 @@ pub fn revoke_credential(env: &Env, credential_id: u64) -> Result<(), ContractEr
 /// * `credential_id` - The credential to revoke
 /// * `reason` - The reason for revocation
 pub fn revoke_credential_with_reason(env: &Env, credential_id: u64, reason: Symbol) -> Result<(), ContractError> {
+    // An empty reason would be stored as if it were a real one (#749).
+    if reason == Symbol::new(env, "") {
+        return Err(ContractError::InvalidReason);
+    }
     let (admin, info) = revoke_and_prune(env, credential_id)?;
     crate::metadata::write_entry(
         env,
@@ -270,11 +289,19 @@ pub fn revoke_credential_with_reason(env: &Env, credential_id: u64, reason: Symb
 /// * `credential_id` - The credential to query
 ///
 /// # Returns
-/// The revocation reason, or None if the credential has not been revoked.
+/// The revocation reason. `None` means either the credential was never revoked
+/// or it was revoked without a reason. Use [`get_revocation_info`] to tell them apart.
 pub fn get_revocation_reason(env: &Env, credential_id: u64) -> Option<Symbol> {
     env.storage()
         .persistent()
         .get(&CredentialDataKey::RevocationReason(credential_id))
+}
+
+/// Who revoked a credential and when (#749). `None` if it was never revoked.
+pub fn get_revocation_info(env: &Env, credential_id: u64) -> Option<crate::metadata::RevocationRecord> {
+    env.storage()
+        .persistent()
+        .get(&CredentialDataKey::RevocationRecord(credential_id))
 }
 
 /// Renew a credential's expiration (#193). Admin only.

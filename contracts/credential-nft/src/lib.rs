@@ -75,6 +75,16 @@ pub enum ContractError {
     AlreadyRevoked = 19,
     /// The contract has not been initialized (#743).
     NotInitialized = 20,
+    /// The learner or course index is full (#739).
+    CredentialIndexFull = 21,
+    /// The revocation reason is empty (#749).
+    InvalidReason = 22,
+    /// No delayed Admin-role grant is pending (#736).
+    NoPendingAdminGrant = 23,
+    /// No delayed code upgrade is pending (#737).
+    NoPendingUpgrade = 24,
+    /// The hash to install differs from the scheduled one (#737).
+    UpgradeMismatch = 25,
 }
 
 /// NFT credential contract for ChainLearn course certificates.
@@ -161,6 +171,10 @@ impl CredentialNft {
     /// * `caller` - The admin granting the role (must authorize)
     /// * `role` - The role to grant
     /// * `address` - The address to receive the role
+    ///
+    /// Granting `Admin` does not take effect immediately (#736). It is stored
+    /// as a pending grant that [`Self::finalize_admin_grant`] completes after
+    /// the admin-transfer delay, and [`Self::cancel_admin_grant`] can abort.
     pub fn grant_role(
         env: Env,
         caller: Address,
@@ -171,9 +185,71 @@ impl CredentialNft {
         if !metadata::has_role(&env, &caller, &AdminRole::Admin) {
             return Err(ContractError::NotAuthorized);
         }
+        if matches!(role, AdminRole::Admin) {
+            let initiated_at = env.ledger().timestamp();
+            metadata::write_entry(
+                &env,
+                &CredentialDataKey::PendingAdminGrant,
+                &metadata::PendingAdminGrant {
+                    address: address.clone(),
+                    initiated_at,
+                },
+            );
+            events::admin_grant_initiated(&env, &caller, &address, initiated_at);
+            return Ok(());
+        }
         metadata::grant_role(&env, &address, &role);
         events::role_granted(&env, &address, &role);
         Ok(())
+    }
+
+    /// Complete a pending Admin-role grant once the admin-transfer delay has
+    /// elapsed (#736). Admin only.
+    pub fn finalize_admin_grant(env: Env, caller: Address) -> Result<(), ContractError> {
+        caller.require_auth();
+        if !metadata::has_role(&env, &caller, &AdminRole::Admin) {
+            return Err(ContractError::NotAuthorized);
+        }
+        let pending: metadata::PendingAdminGrant = env
+            .storage()
+            .persistent()
+            .get(&CredentialDataKey::PendingAdminGrant)
+            .ok_or(ContractError::NoPendingAdminGrant)?;
+        let ready_at = pending
+            .initiated_at
+            .saturating_add(Self::admin_transfer_delay(env.clone()));
+        if env.ledger().timestamp() < ready_at {
+            return Err(ContractError::AdminDelayNotElapsed);
+        }
+        metadata::grant_role(&env, &pending.address, &AdminRole::Admin);
+        metadata::remove_entry(&env, &CredentialDataKey::PendingAdminGrant);
+        events::role_granted(&env, &pending.address, &AdminRole::Admin);
+        Ok(())
+    }
+
+    /// Cancel a pending Admin-role grant (#736). Admin only.
+    pub fn cancel_admin_grant(env: Env, caller: Address) -> Result<(), ContractError> {
+        caller.require_auth();
+        if !metadata::has_role(&env, &caller, &AdminRole::Admin) {
+            return Err(ContractError::NotAuthorized);
+        }
+        if !env
+            .storage()
+            .persistent()
+            .has(&CredentialDataKey::PendingAdminGrant)
+        {
+            return Err(ContractError::NoPendingAdminGrant);
+        }
+        metadata::remove_entry(&env, &CredentialDataKey::PendingAdminGrant);
+        events::admin_grant_cancelled(&env, &caller);
+        Ok(())
+    }
+
+    /// The pending Admin-role grant, if any (#736).
+    pub fn pending_admin_grant(env: Env) -> Option<metadata::PendingAdminGrant> {
+        env.storage()
+            .persistent()
+            .get(&CredentialDataKey::PendingAdminGrant)
     }
 
     /// Revoke a role from an address. Admin only.
@@ -517,9 +593,15 @@ impl CredentialNft {
     /// * `credential_id` - The credential to query
     ///
     /// # Returns
-    /// The revocation reason, or None if the credential has not been revoked.
+    /// The revocation reason. `None` means the credential was never revoked or
+    /// was revoked without a reason; see [`Self::get_revocation_info`].
     pub fn get_revocation_reason(env: Env, credential_id: u64) -> Option<Symbol> {
         verify::get_revocation_reason(&env, credential_id)
+    }
+
+    /// Who revoked a credential and when (#749). `None` if never revoked.
+    pub fn get_revocation_info(env: Env, credential_id: u64) -> Option<metadata::RevocationRecord> {
+        verify::get_revocation_info(&env, credential_id)
     }
 
     /// Renew a credential's expiration (#193). Admin only.
@@ -911,6 +993,24 @@ impl CredentialNft {
             return Err(ContractError::NotAuthorized);
         }
 
+        // The upgrade must have been scheduled, match this hash, and have waited
+        // the admin-transfer delay (#737).
+        let pending: metadata::PendingUpgrade = env
+            .storage()
+            .persistent()
+            .get(&CredentialDataKey::PendingUpgrade)
+            .ok_or(ContractError::NoPendingUpgrade)?;
+        if pending.wasm_hash != new_wasm_hash {
+            return Err(ContractError::UpgradeMismatch);
+        }
+        let ready_at = pending
+            .initiated_at
+            .saturating_add(Self::admin_transfer_delay(env.clone()));
+        if env.ledger().timestamp() < ready_at {
+            return Err(ContractError::AdminDelayNotElapsed);
+        }
+        metadata::remove_entry(&env, &CredentialDataKey::PendingUpgrade);
+
         env.deployer()
             .update_current_contract_wasm(new_wasm_hash.clone());
 
@@ -927,6 +1027,50 @@ impl CredentialNft {
         env.events()
             .publish((Symbol::new(&env, "upgraded"),), (new_wasm_hash, version));
         Ok(())
+    }
+
+    /// Schedule a code upgrade to `new_wasm_hash` (#737). Admin only. The
+    /// upgrade can run only after the admin-transfer delay, via [`Self::upgrade`].
+    pub fn schedule_upgrade(env: Env, caller: Address, new_wasm_hash: BytesN<32>) -> Result<(), ContractError> {
+        Self::ensure_not_paused(&env)?;
+        caller.require_auth();
+        if !metadata::has_role(&env, &caller, &AdminRole::Admin) {
+            return Err(ContractError::NotAuthorized);
+        }
+        let initiated_at = env.ledger().timestamp();
+        metadata::write_entry(
+            &env,
+            &CredentialDataKey::PendingUpgrade,
+            &metadata::PendingUpgrade {
+                wasm_hash: new_wasm_hash.clone(),
+                initiated_at,
+            },
+        );
+        events::upgrade_scheduled(&env, &caller, &new_wasm_hash, initiated_at);
+        Ok(())
+    }
+
+    /// Cancel a scheduled code upgrade before it runs (#737). Admin only.
+    pub fn cancel_upgrade(env: Env, caller: Address) -> Result<(), ContractError> {
+        caller.require_auth();
+        if !metadata::has_role(&env, &caller, &AdminRole::Admin) {
+            return Err(ContractError::NotAuthorized);
+        }
+        if !env
+            .storage()
+            .persistent()
+            .has(&CredentialDataKey::PendingUpgrade)
+        {
+            return Err(ContractError::NoPendingUpgrade);
+        }
+        metadata::remove_entry(&env, &CredentialDataKey::PendingUpgrade);
+        events::upgrade_cancelled(&env, &caller);
+        Ok(())
+    }
+
+    /// The scheduled code upgrade, if any (#737).
+    pub fn pending_upgrade(env: Env) -> Option<metadata::PendingUpgrade> {
+        env.storage().persistent().get(&CredentialDataKey::PendingUpgrade)
     }
 
     /// Wasm hash the contract was most recently upgraded to, or `None` if
@@ -1616,6 +1760,9 @@ mod tests {
         env.mock_all_auths();
 
         let wasm_hash = upload_placeholder_wasm(&env);
+        client.schedule_upgrade(&admin, &wasm_hash);
+        let delay = client.admin_transfer_delay();
+        env.ledger().with_mut(|l| l.timestamp = delay);
         client.upgrade(&admin, &wasm_hash);
 
         assert_eq!(client.wasm_hash(), Some(wasm_hash));
@@ -1630,6 +1777,9 @@ mod tests {
         env.mock_all_auths();
 
         let wasm_hash = upload_placeholder_wasm(&env);
+        client.schedule_upgrade(&admin, &wasm_hash);
+        let delay = client.admin_transfer_delay();
+        env.ledger().with_mut(|l| l.timestamp = delay);
         client.upgrade(&admin, &wasm_hash);
 
         let events = env.events().all();
@@ -3037,5 +3187,138 @@ mod tests {
         let reminted_id = client.mint_credential(&admin, &learner, &course, &uri);
         assert_ne!(reminted_id, cred_id);
         assert!(client.is_credential_valid(&reminted_id));
+    }
+
+    // ── Issues #736 / #737: timelocks on Admin grants and upgrades ──────────
+
+    #[test]
+    fn test_admin_grant_is_not_immediate() {
+        let env = Env::default();
+        let (admin, contract_id, _tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let attacker = Address::generate(&env);
+        client.grant_role(&admin, &AdminRole::Admin, &attacker);
+
+        // The one-transaction bypass is closed: no Admin power yet.
+        assert!(!client.has_role(&AdminRole::Admin, &attacker));
+        assert_eq!(client.pending_admin_grant().expect("pending").address, attacker);
+    }
+
+    #[test]
+    fn test_admin_grant_finalizes_only_after_the_delay() {
+        let env = Env::default();
+        let (admin, contract_id, _tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let new_admin = Address::generate(&env);
+        client.grant_role(&admin, &AdminRole::Admin, &new_admin);
+        let err = client
+            .try_finalize_admin_grant(&admin)
+            .err()
+            .expect("should fail")
+            .expect("typed error");
+        assert_eq!(err, ContractError::AdminDelayNotElapsed);
+
+        let delay = client.admin_transfer_delay();
+        env.ledger().with_mut(|l| l.timestamp = delay);
+        client.finalize_admin_grant(&admin);
+        assert!(client.has_role(&AdminRole::Admin, &new_admin));
+        assert!(client.pending_admin_grant().is_none());
+    }
+
+    #[test]
+    fn test_cancel_admin_grant_prevents_finalization() {
+        let env = Env::default();
+        let (admin, contract_id, _tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let attacker = Address::generate(&env);
+        client.grant_role(&admin, &AdminRole::Admin, &attacker);
+        client.cancel_admin_grant(&admin);
+
+        let delay = client.admin_transfer_delay();
+        env.ledger().with_mut(|l| l.timestamp = delay);
+        let err = client
+            .try_finalize_admin_grant(&admin)
+            .err()
+            .expect("should fail")
+            .expect("typed error");
+        assert_eq!(err, ContractError::NoPendingAdminGrant);
+        assert!(!client.has_role(&AdminRole::Admin, &attacker));
+    }
+
+    #[test]
+    fn test_upgrade_without_schedule_is_rejected() {
+        let env = Env::default();
+        let (admin, contract_id, _tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let wasm_hash = upload_placeholder_wasm(&env);
+        let err = client
+            .try_upgrade(&admin, &wasm_hash)
+            .err()
+            .expect("should fail")
+            .expect("typed error");
+        assert_eq!(err, ContractError::NoPendingUpgrade);
+    }
+
+    #[test]
+    fn test_upgrade_is_blocked_until_the_delay_elapses() {
+        let env = Env::default();
+        let (admin, contract_id, _tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let wasm_hash = upload_placeholder_wasm(&env);
+        client.schedule_upgrade(&admin, &wasm_hash);
+        assert_eq!(client.pending_upgrade().expect("pending").wasm_hash, wasm_hash);
+        let err = client
+            .try_upgrade(&admin, &wasm_hash)
+            .err()
+            .expect("should fail")
+            .expect("typed error");
+        assert_eq!(err, ContractError::AdminDelayNotElapsed);
+        assert_eq!(client.wasm_hash(), None);
+    }
+
+    #[test]
+    fn test_cancelled_upgrade_cannot_run() {
+        let env = Env::default();
+        let (admin, contract_id, _tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let wasm_hash = upload_placeholder_wasm(&env);
+        client.schedule_upgrade(&admin, &wasm_hash);
+        client.cancel_upgrade(&admin);
+        let delay = client.admin_transfer_delay();
+        env.ledger().with_mut(|l| l.timestamp = delay);
+        let err = client
+            .try_upgrade(&admin, &wasm_hash)
+            .err()
+            .expect("should fail")
+            .expect("typed error");
+        assert_eq!(err, ContractError::NoPendingUpgrade);
+        assert_eq!(client.upgrade_version(), 0);
+    }
+
+    #[test]
+    fn test_revocation_with_empty_reason_is_rejected() {
+        let env = Env::default();
+        let (_admin, contract_id, _tracker_id) = setup_contract(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let err = client
+            .try_revoke_credential_with_reason(&1, &Symbol::new(&env, ""))
+            .err()
+            .expect("should fail")
+            .expect("typed error");
+        assert_eq!(err, ContractError::InvalidReason);
     }
 }

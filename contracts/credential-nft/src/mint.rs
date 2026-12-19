@@ -112,6 +112,24 @@ pub fn mint_credential(
         return Err(ContractError::InvalidScore);
     }
 
+    // Index bound (#739): each index is rewritten whole on every mint and revoke,
+    // so an unbounded list would eventually exceed the ledger entry size limit.
+    let learner_len = env
+        .storage()
+        .persistent()
+        .get::<_, soroban_sdk::Vec<u64>>(&CredentialDataKey::LearnerCredentials(to.clone()))
+        .map_or(0, |v| v.len());
+    let course_len = env
+        .storage()
+        .persistent()
+        .get::<_, soroban_sdk::Vec<u64>>(&CredentialDataKey::CourseCredentials(course_id.clone()))
+        .map_or(0, |v| v.len());
+    if learner_len >= crate::metadata::MAX_CREDENTIALS_PER_INDEX
+        || course_len >= crate::metadata::MAX_CREDENTIALS_PER_INDEX
+    {
+        return Err(ContractError::CredentialIndexFull);
+    }
+
     // Generate unique credential ID. The counter is checked so it can never wrap
     // around to an already-issued ID and overwrite an existing credential (#99).
     let counter: u64 = env
