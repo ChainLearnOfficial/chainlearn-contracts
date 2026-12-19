@@ -5,6 +5,9 @@ on:
     tags:
       - 'v*.*.*'
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     name: Deploy to Soroban
@@ -40,11 +43,14 @@ jobs:
         run: |
           set -euo pipefail
           echo "Deploying contracts..."
+          # Register a named identity so the secret is not passed on every --source argv.
+          SOURCE_ID=chainlearn-operator
+          soroban keys add "$SOURCE_ID" --secret-key "$STELLAR_SECRET_KEY" >/dev/null
 
           echo "Deploying learn-token..."
           LEARN_TOKEN_ID=$(soroban contract deploy \
             --wasm target/wasm32-unknown-unknown/release/learn_token.optimized.wasm \
-            --source "$STELLAR_SECRET_KEY" \
+            --source "$SOURCE_ID" \
             --rpc-url "$SOROBAN_RPC_URL" \
             --network-passphrase "$SOROBAN_NETWORK_PASSPHRASE")
           echo "LEARN_TOKEN_ID=$LEARN_TOKEN_ID" >> "$GITHUB_ENV"
@@ -53,7 +59,7 @@ jobs:
           echo "Deploying credential-nft..."
           CREDENTIAL_NFT_ID=$(soroban contract deploy \
             --wasm target/wasm32-unknown-unknown/release/credential_nft.optimized.wasm \
-            --source "$STELLAR_SECRET_KEY" \
+            --source "$SOURCE_ID" \
             --rpc-url "$SOROBAN_RPC_URL" \
             --network-passphrase "$SOROBAN_NETWORK_PASSPHRASE")
           echo "CREDENTIAL_NFT_ID=$CREDENTIAL_NFT_ID" >> "$GITHUB_ENV"
@@ -62,7 +68,7 @@ jobs:
           echo "Deploying progress-tracker..."
           PROGRESS_TRACKER_ID=$(soroban contract deploy \
             --wasm target/wasm32-unknown-unknown/release/progress_tracker.optimized.wasm \
-            --source "$STELLAR_SECRET_KEY" \
+            --source "$SOURCE_ID" \
             --rpc-url "$SOROBAN_RPC_URL" \
             --network-passphrase "$SOROBAN_NETWORK_PASSPHRASE")
           echo "PROGRESS_TRACKER_ID=$PROGRESS_TRACKER_ID" >> "$GITHUB_ENV"
@@ -139,8 +145,11 @@ jobs:
         run: |
           set -euo pipefail
           echo "Initializing contracts on ${NETWORK}..."
-          # initialize.sh resolves the admin via the default soroban identity, so
-          # register it from the secret key before running.
-          soroban keys add default --secret-key "$STELLAR_SECRET_KEY" >/dev/null
+          # Register named identity once; initialize.sh uses --source "$SOURCE_ID"
+          # and derives the admin address from STELLAR_SECRET_KEY.
+          SOURCE_ID=chainlearn-operator
+          if ! soroban keys show "$SOURCE_ID" >/dev/null 2>&1; then
+            soroban keys add "$SOURCE_ID" --secret-key "$STELLAR_SECRET_KEY" >/dev/null
+          fi
           ./scripts/initialize.sh "${NETWORK}" 2>&1 | tee initialize-output.log
           echo "Initialization completed successfully."

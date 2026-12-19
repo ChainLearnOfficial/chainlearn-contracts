@@ -29,6 +29,7 @@ set -euo pipefail
 #   - Sufficient XLM for deployment fees
 # ──────────────────────────────────────────────────────────────────────────────
 
+
 NETWORK="testnet"
 CONFIRM=false
 RESUME=false
@@ -93,6 +94,16 @@ if [ -z "${STELLAR_SECRET_KEY:-}" ] && [ "$ESTIMATE_ONLY" = false ]; then
     echo "Error: STELLAR_SECRET_KEY environment variable is not set."
     echo "Export your Stellar secret key before running this script."
     exit 1
+fi
+
+# Resolve a named signing identity so the secret is not placed on every --source argv.
+# STELLAR_SECRET_KEY remains the accepted input; it is registered once as a soroban identity.
+SOURCE_ID="${SOROBAN_SOURCE_ID:-chainlearn-operator}"
+if [ -n "${STELLAR_SECRET_KEY:-}" ]; then
+    if ! soroban keys show "$SOURCE_ID" >/dev/null 2>&1; then
+        # Transitional: secret is passed once here to register the identity.
+        soroban keys add "$SOURCE_ID" --secret-key "$STELLAR_SECRET_KEY" >/dev/null 2>&1 || true
+    fi
 fi
 
 # Verify jq is installed (#59)
@@ -330,7 +341,7 @@ else
     trap 'handle_deployment_failure "learn-token"' ERR
     LEARN_TOKEN_ID=$(soroban contract deploy \
         --wasm "$LEARN_TOKEN_WASM" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source "$SOURCE_ID" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}")
@@ -346,7 +357,7 @@ else
     trap 'handle_deployment_failure "credential-nft"' ERR
     CREDENTIAL_NFT_ID=$(soroban contract deploy \
         --wasm "$CREDENTIAL_NFT_WASM" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source "$SOURCE_ID" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}")
@@ -362,7 +373,7 @@ else
     trap 'handle_deployment_failure "progress-tracker"' ERR
     PROGRESS_TRACKER_ID=$(soroban contract deploy \
         --wasm "$PROGRESS_TRACKER_WASM" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source "$SOURCE_ID" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         "${DEPLOY_FLAGS[@]+"${DEPLOY_FLAGS[@]}"}")

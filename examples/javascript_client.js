@@ -22,7 +22,10 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 
 const RPC_URL =
   process.env.STELLAR_RPC_URL || "https://soroban-testnet.stellar.org:443";
-const NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
+// Keep RPC URL and network passphrase in sync (override both together).
+const NETWORK_PASSPHRASE =
+  process.env.STELLAR_NETWORK_PASSPHRASE ||
+  "Test SDF Network ; September 2015";
 
 const server = new StellarSdk.SorobanRpc.Server(RPC_URL, {
   allowHttp: RPC_URL.startsWith("http"),
@@ -35,7 +38,7 @@ const credentialNftId = process.env.CREDENTIAL_NFT_ID;
 /**
  * Build and send a Soroban contract invocation transaction.
  */
-async function invokeContract(contractId, method, args, sourceKeypair) {
+async function invokeContract(contractId, method, args, sourceKeypair, extraSigners = []) {
   const contract = new StellarSdk.Contract(contractId);
   let txBuilder = await server.getTransactionBuilder(
     sourceKeypair,
@@ -48,6 +51,11 @@ async function invokeContract(contractId, method, args, sourceKeypair) {
 
   const tx = txBuilder.build();
   tx.sign(sourceKeypair);
+  // Dual-authorization methods (e.g. mint_credential) require every require_auth
+  // signer on the same transaction: attach the extra signatures here.
+  for (const kp of extraSigners) {
+    tx.sign(kp);
+  }
 
   const result = await server.sendTransaction(tx);
   if (result.status === "ERROR") {
@@ -199,7 +207,12 @@ async function claimRewards(learnerKeypair) {
 async function mintCredential(adminKeypair, learnerKeypair) {
   // Score must match the verified course average from progress-tracker
   // (85 + 92) / 2 = 88
-  console.log("Minting credential NFT...");
+  //
+  // DUAL AUTHORIZATION: mint_credential calls both caller.require_auth() and
+  // to.require_auth() (contracts/credential-nft). The admin (caller) and the
+  // learner (to) must both sign the same transaction — a single-signer invoke
+  // will fail authorization. We pass the learner as an extra signer below.
+  console.log("Minting credential NFT (requires admin + learner signatures)...");
 
   await invokeContract(
     credentialNftId,
@@ -207,17 +220,18 @@ async function mintCredential(adminKeypair, learnerKeypair) {
     [
       new StellarSdk.nativeToScVal(adminKeypair.publicKey(), {
         type: "address",
-      }), // caller (Minter or Admin)
+      }), // caller (Minter or Admin) — also a require_auth signer
       new StellarSdk.nativeToScVal(learnerKeypair.publicKey(), {
         type: "address",
-      }),
+      }), // to (learner) — also a require_auth signer
       new StellarSdk.nativeToScVal("rust_101", { type: "symbol" }),
       new StellarSdk.nativeToScVal(88, { type: "u32" }), // verified average
       new StellarSdk.nativeToScVal("ipfs://Qm1234567890abcdef", {
         type: "symbol",
       }),
     ],
-    adminKeypair
+    adminKeypair,
+    [learnerKeypair] // second signature for to.require_auth()
   );
 
   console.log("Credential minted!");

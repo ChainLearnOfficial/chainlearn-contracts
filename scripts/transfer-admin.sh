@@ -52,6 +52,16 @@ if [ -z "${STELLAR_SECRET_KEY:-}" ]; then
     exit 1
 fi
 
+# Resolve a named signing identity so the secret is not placed on every --source argv.
+# STELLAR_SECRET_KEY remains the accepted input; it is registered once as a soroban identity.
+SOURCE_ID="${SOROBAN_SOURCE_ID:-chainlearn-operator}"
+if [ -n "${STELLAR_SECRET_KEY:-}" ]; then
+    if ! soroban keys show "$SOURCE_ID" >/dev/null 2>&1; then
+        # Transitional: secret is passed once here to register the identity.
+        soroban keys add "$SOURCE_ID" --secret-key "$STELLAR_SECRET_KEY" >/dev/null 2>&1 || true
+    fi
+fi
+
 # Load deployment info
 DEPLOY_FILE="deployments-${NETWORK}.json"
 if [ ! -f "$DEPLOY_FILE" ]; then
@@ -95,7 +105,7 @@ read_contract_value() {
     local function_name="$2"
     soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source "$SOURCE_ID" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
@@ -109,7 +119,7 @@ transfer_and_verify() {
     echo "Transferring admin for $label..."
     soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source "$SOURCE_ID" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \

@@ -9,7 +9,13 @@
 # Prerequisites:
 #   - soroban CLI v21+
 #   - Contracts deployed and initialized
-#   - STELLAR_SECRET_KEY environment variable set
+#   - STELLAR_SECRET_KEY environment variable set (registered as a named identity)
+#   - LEARNER_SECRET_KEY registered as a named identity for dual-auth mint
+#
+# Auth model:
+#   - Single-signer methods: enroll, complete_module, submit_quiz_score,
+#     claim_reward, create_course, pause/unpause (when caller is the source).
+#   - Dual-signer methods: mint_credential (caller.require_auth + to.require_auth).
 #
 # Usage:
 #   bash examples/cli_usage.sh
@@ -28,20 +34,43 @@ CREDENTIAL_ID="C..."
 RPC_URL="https://soroban-testnet.stellar.org:443"
 NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
 
-# Admin and learner addresses
+# Admin and learner addresses (and the learner's named identity for dual-auth)
 ADMIN_ADDRESS="G..."
 LEARNER_ADDRESS="G..."
+LEARNER_SOURCE_ID="${SOROBAN_LEARNER_SOURCE_ID:-chainlearn-learner}"
 
 # ── Helper Function ────────────────────────────────────────────────────
+
+# Single-signer helper. Uses a named identity so the secret is not on every argv.
+# Register once: soroban keys add chainlearn-operator --secret-key "$STELLAR_SECRET_KEY"
+SOURCE_ID="${SOROBAN_SOURCE_ID:-chainlearn-operator}"
 
 invoke() {
     local contract_id="$1"
     shift
     soroban contract invoke \
         --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
+        --source "$SOURCE_ID" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
+        -- \
+        "$@"
+}
+
+# DUAL-AUTH helper for methods that call require_auth() on more than one address
+# (mint_credential: caller.require_auth() + to.require_auth()).
+# The fee/source account signs first; the learner co-signs the same transaction.
+# Both identities must be registered with `soroban keys add`.
+invoke_dual_auth() {
+    local contract_id="$1"
+    local co_signer_id="$2"
+    shift 2
+    soroban contract invoke \
+        --id "$contract_id" \
+        --source "$SOURCE_ID" \
+        --rpc-url "$RPC_URL" \
+        --network-passphrase "$NETWORK_PASSPHRASE" \
+        --auth "$co_signer_id" \
         -- \
         "$@"
 }
@@ -247,15 +276,18 @@ invoke "$TOKEN_ID" get_claim_history \
 # ══════════════════════════════════════════════════════════════════════
 
 echo "[18] Minting credential NFT (score must match verified average: 88)..."
-
-invoke "$CREDENTIAL_ID" mint_credential \
+# mint_credential is DUAL-AUTHORIZATION: both caller (admin) and to (learner)
+# call require_auth() (contracts/credential-nft/src/lib.rs). A single --source
+# invoke is only enough for single-signer methods (enroll, complete_module, ...).
+# Use invoke_dual_auth so both signatures land on the same transaction.
+invoke_dual_auth "$CREDENTIAL_ID" "$LEARNER_SOURCE_ID" mint_credential \
     --caller "$ADMIN_ADDRESS" \
     --to "$LEARNER_ADDRESS" \
     --course_id "rust_101" \
     --score 88 \
     --metadata_uri "ipfs://Qm1234567890abcdef"
 
-echo "  Credential minted!"
+echo "  Credential minted! (admin + learner signatures)"
 
 # ══════════════════════════════════════════════════════════════════════
 # 11. QUERY: Verify Credential
