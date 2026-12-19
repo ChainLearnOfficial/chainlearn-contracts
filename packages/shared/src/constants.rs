@@ -28,6 +28,12 @@ pub const MAX_PREREQUISITES_PER_COURSE: u32 = 16;
 /// and how many `TagIndex` entries one course can touch.
 pub const MAX_TAGS_PER_COURSE: u32 = 16;
 
+/// Maximum quizzes per course (#751). Parallel to [`MAX_MODULES_PER_COURSE`]:
+/// bounds the O(n^2) duplicate scan in `create_course`, the size of the `Course`
+/// struct every learner action deserializes, and the one-read-per-quiz loop in
+/// `export_progress`.
+pub const MAX_QUIZZES_PER_COURSE: u32 = 64;
+
 /// Maximum number of credential IDs a single paginated read may return.
 pub const MAX_CREDENTIALS_PAGE_SIZE: u32 = 50;
 

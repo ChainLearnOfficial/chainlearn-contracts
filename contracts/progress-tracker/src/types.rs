@@ -306,6 +306,13 @@ where
 {
     let is_new = !env.storage().persistent().has(key);
     env.storage().persistent().set(key, value);
+    // Keep the entry alive: without this every learner, course and role entry
+    // would be archived once its default TTL ran out (#750).
+    env.storage().persistent().extend_ttl(
+        key,
+        chainlearn_shared::PERSISTENT_TTL_THRESHOLD,
+        chainlearn_shared::PERSISTENT_TTL_EXTEND_TO,
+    );
     if is_new {
         bump_storage_size(env, 1);
     }
@@ -368,6 +375,16 @@ pub fn grant_role(env: &Env, address: &Address, role: &AdminRole) {
         role: role.clone(),
     });
     write_entry(env, &key, &true);
+}
+
+/// Whether `address` holds an explicit `Role` entry for `role`, ignoring the
+/// implicit "primary admin has every role" rule in [`has_role`].
+pub fn has_explicit_role(env: &Env, address: &Address, role: &AdminRole) -> bool {
+    let key = ProgressTrackerDataKey::Role(RoleKey {
+        address: address.clone(),
+        role: role.clone(),
+    });
+    env.storage().persistent().get(&key).unwrap_or(false)
 }
 
 /// Revoke a role from an address.
