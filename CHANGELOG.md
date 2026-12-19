@@ -7,7 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking Changes
+- learn-token `restriction_updated` event data now carries the full `TransferRestriction` (for example `Cooldown(n)` or `MaxAmount(m)`) instead of a bare symbol (#725). Indexers that decoded the old symbol must decode the enum.
+- credential-nft `initialize()` now requires authorization from `admin`, and rejects the
+  zero address with `InvalidAddress` (#734). Deployment scripts must sign the call with the admin key.
+- credential-nft `accept_admin()` revokes the outgoing admin's `Admin`, `Minter` and `Pauser`
+  role entries. Integrations that relied on the previous admin keeping roles must re-grant them (#735).
+- learn-token `snapshot()` and `record_balance_snapshot()` accept any ledger height that is not in
+  the future, instead of only the current ledger (#732). Errors are now `InvalidSnapshot` instead of `ExpirationInPast`.
+- learn-token and credential-nft now return distinct `ContractError` variants for pause, restriction, allowance, governance, admin-transfer, and mint failures that previously reused unrelated variants (#726, #743). New variants are appended at the end of each enum, so existing discriminants are unchanged, but integrations matching on the old values (for example `AlreadyInitialized` from pause/unpause, `NotFound` from mint eligibility checks, or `NotAuthorized` from zero-address checks) must be updated.
+
+### Changed
+- progress-tracker `Course.content_hash` is now `Option<Bytes>` (1-128 bytes, `MAX_CONTENT_HASH_LEN`) instead of a 32-character `Symbol`, so a 32-byte digest, a CID or a hex SHA-256 fits. `None` replaces the `"none"` sentinel, so no hash value collides with "unset". `set_course_content_hash`, `get_course_content_hash`, `enroll_checked` and the `content_hash_set` event change accordingly. Existing courses must have their hash re-set after the upgrade (#756)
+- progress-tracker `set_prerequisites` and `set_course_tags` reject more than `MAX_PREREQUISITES_PER_COURSE` / `MAX_TAGS_PER_COURSE` (16 each) entries, bounding enrollment cost and tag-index writes (#757)
+- progress-tracker admin entry points share one predicate: the primary admin key. `upgrade`, `grant_role` and `revoke_role` no longer accept a delegated `AdminRole::Admin` holder; delegated roles keep `pause`/`unpause` (Pauser or Admin) and grading (Minter or Admin). The role to capability matrix is documented on the contract (#754)
+- learn-token `claim_reward` returns `InvalidScore` for a quiz the tracker has no score for, `batch_claim_reward` skips such quizzes, and `estimate_claim_gas` reports `quiz not submitted`, instead of trapping (#755)
+
 ### Added
+- learn-token `balance_snapshot_recorded` and `restriction_cancelled` events, emitted by `record_balance_snapshot` and `cancel_transfer_restriction` (#724).
+- credential-nft `extend_contract_ttl()` and `bump_storage(credential_id)` keeper entry points. Every persistent write now extends the written entry's TTL and the instance TTL (#733).
+- progress-tracker `find_quiz_score` returns `Option<u32>` without trapping, for cross-contract callers (#755)
+- credential-nft `contract_initialized`, `admin_transfer_delay_set` events, and a
+  `role_granted` event for the initial Admin role grant (#746)
 - `.github/PULL_REQUEST_TEMPLATE.md` mirroring the `CONTRIBUTING.md` pull request
   requirements (summary, changes, testing, breaking changes, security checklist) (#565)
 - Gas benchmark regression check in CI: `scripts/estimate-gas.sh` now compares
@@ -57,6 +78,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unused `check_allowance_expired_readonly` helper in learn-token storage (#344)
 
 ### Fixed
+- learn-token: `WhitelistOnly` and `MaxAmount` transfer restrictions now also
+  apply to every mint path (`mint`, `claim_reward`, `batch_claim_reward`,
+  `claim_vested`), so they can no longer be bypassed by minting; `Cooldown`
+  remains transfer-only (#718)
+- learn-token: `estimate_claim_gas` now reports `would_succeed: false` with a
+  "contract paused" reason while the contract is paused, matching
+  `claim_reward` (#719)
+- learn-token: `prune_snapshots` no longer removes the `SnapshotLedgers`
+  entry (and decrements the storage counter) twice on a full prune, or
+  rewrites it when nothing was pruned (#720)
+- learn-token: `batch_claim_reward` now buffers claim-history records and
+  persists them in one `ClaimHistory` write per batch instead of rewriting
+  the history Vec per quiz (#721)
 - credential-nft no longer declares `is_paused`/`require_not_paused`/`emergency_pause`/`unpause` twice, which broke compilation of the whole workspace (#475)
 - `test_set_course_difficulty_emits_event` compares the event payload field-by-field instead of comparing `Val`s, which is not supported by the Soroban SDK
 - `create_course_and_submit_quiz` test helpers now complete the course module before submitting a quiz, so credential-mint error-message tests reach the panic under test instead of failing the eligibility gate (#479)

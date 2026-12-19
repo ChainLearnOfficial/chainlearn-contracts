@@ -15,6 +15,19 @@ pub const BASE_REWARD_PER_POINT: i128 = 100;
 /// Maximum modules per course.
 pub const MAX_MODULES_PER_COURSE: u32 = 64;
 
+/// Maximum length in bytes of a course content hash. Fits a 32-byte digest, a
+/// CIDv0 (46 chars), a CIDv1 base32 (~59 chars) and a 64-char hex SHA-256, with
+/// headroom for multihash prefixes.
+pub const MAX_CONTENT_HASH_LEN: u32 = 128;
+
+/// Maximum prerequisites per course (#757). `enroll_checked` does one storage
+/// read per prerequisite, so this bounds enrollment cost for every learner.
+pub const MAX_PREREQUISITES_PER_COURSE: u32 = 16;
+
+/// Maximum tags per course (#757). Bounds the nested scans in `set_course_tags`
+/// and how many `TagIndex` entries one course can touch.
+pub const MAX_TAGS_PER_COURSE: u32 = 16;
+
 /// Maximum number of credential IDs a single paginated read may return.
 pub const MAX_CREDENTIALS_PAGE_SIZE: u32 = 50;
 
@@ -77,11 +90,10 @@ mod tests {
     #[test]
     fn zero_address_matches_all_zero_ed25519_key() {
         let env = Env::default();
-        let expected: Address = ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(
-            Uint256([0; 32]),
-        )))
-        .try_into_val(&env)
-        .unwrap();
+        let expected: Address =
+            ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([0; 32]))))
+                .try_into_val(&env)
+                .unwrap();
         assert_eq!(zero_address(&env), expected);
     }
 

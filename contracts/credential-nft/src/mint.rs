@@ -1,6 +1,5 @@
 use chainlearn_shared::MIN_CREDENTIAL_SCORE;
-use soroban_env_common::SymbolStr;
-use soroban_sdk::{Address, Env, Symbol, TryFromVal};
+use soroban_sdk::{Address, Env, String as SorobanString, Symbol};
 
 use crate::metadata::{CredentialDataKey, CredentialInfo};
 use crate::xcall;
@@ -8,26 +7,22 @@ use crate::ContractError;
 
 /// Validate that `metadata_uri` is non-empty, meets the minimum length (>= 8 characters),
 /// and starts with a recognized URI scheme (http, https, ipfs, or cert).
-pub fn validate_metadata_uri(env: &Env, metadata_uri: &Symbol) -> Result<(), ContractError> {
-    let sstr = match SymbolStr::try_from_val(env, &metadata_uri.to_symbol_val()) {
-        Ok(s) => s,
-        Err(_) => return Err(ContractError::InvalidMetadataUri),
-    };
-    let uri: &str = sstr.as_ref();
-    if uri.is_empty() {
+pub fn validate_metadata_uri(_env: &Env, metadata_uri: &SorobanString) -> Result<(), ContractError> {
+    let len = metadata_uri.len() as usize;
+    if len < 8 || len > 256 {
         return Err(ContractError::InvalidMetadataUri);
     }
-    if uri.len() < 8 {
-        return Err(ContractError::InvalidMetadataUri);
-    }
-    let has_valid_scheme = uri.starts_with("ipfs_")
-        || uri.starts_with("ipfs://")
-        || uri.starts_with("http_")
+    let mut buf = [0u8; 256];
+    metadata_uri.copy_into_slice(&mut buf[..len]);
+    let uri = core::str::from_utf8(&buf[..len]).map_err(|_| ContractError::InvalidMetadataUri)?;
+    let has_valid_scheme = uri.starts_with("ipfs://")
         || uri.starts_with("http://")
-        || uri.starts_with("https_")
         || uri.starts_with("https://")
-        || uri.starts_with("cert_")
-        || uri.starts_with("cert://");
+        || uri.starts_with("cert://")
+        || uri.starts_with("ipfs_")
+        || uri.starts_with("http_")
+        || uri.starts_with("https_")
+        || uri.starts_with("cert_");
     if !has_valid_scheme {
         return Err(ContractError::InvalidMetadataUri);
     }
@@ -52,6 +47,7 @@ pub fn validate_metadata_uri(env: &Env, metadata_uri: &Symbol) -> Result<(), Con
 /// The unique credential ID.
 ///
 /// # Panics
+/// * If `to` is the zero address
 /// * If `metadata_uri` is empty, too short (< 8 chars), or malformed
 /// * If `course_id` does not correspond to a known course
 /// * If score is below the minimum threshold
@@ -64,8 +60,14 @@ pub fn mint_credential(
     to: &Address,
     course_id: &Symbol,
     score: u32,
-    metadata_uri: &Symbol,
+    metadata_uri: &SorobanString,
 ) -> Result<u64, ContractError> {
+    // Zero address gate: reject minting to zero address
+    let zero_address = chainlearn_shared::zero_address(env);
+    if to == &zero_address {
+        return Err(ContractError::InvalidAddress);
+    }
+
     // Metadata URI gate: must be non-empty, >= 8 chars, with a valid scheme
     validate_metadata_uri(env, metadata_uri)?;
 
@@ -108,6 +110,24 @@ pub fn mint_credential(
     let verified_score = xcall::get_course_score(env, &progress_tracker, to, course_id);
     if score != verified_score {
         return Err(ContractError::InvalidScore);
+    }
+
+    // Index bound (#739): each index is rewritten whole on every mint and revoke,
+    // so an unbounded list would eventually exceed the ledger entry size limit.
+    let learner_len = env
+        .storage()
+        .persistent()
+        .get::<_, soroban_sdk::Vec<u64>>(&CredentialDataKey::LearnerCredentials(to.clone()))
+        .map_or(0, |v| v.len());
+    let course_len = env
+        .storage()
+        .persistent()
+        .get::<_, soroban_sdk::Vec<u64>>(&CredentialDataKey::CourseCredentials(course_id.clone()))
+        .map_or(0, |v| v.len());
+    if learner_len >= crate::metadata::MAX_CREDENTIALS_PER_INDEX
+        || course_len >= crate::metadata::MAX_CREDENTIALS_PER_INDEX
+    {
+        return Err(ContractError::CredentialIndexFull);
     }
 
     // Generate unique credential ID. The counter is checked so it can never wrap

@@ -340,29 +340,56 @@ A learner is eligible for a credential when:
 |---|---|---|---|---|
 | `create_course` | Admin | `course_id: Symbol, total_modules: u32, total_quizzes: u32, module_ids: Vec<Symbol>, quiz_ids: Vec<Symbol>` | — | Register a new course with modules and quizzes. Module IDs and quiz IDs must each be unique. |
 | `archive_course` | Admin | `course_id: Symbol` | — | Archive a course, preventing new enrollments. |
-| `set_course_content_hash` | Admin | `course_id: Symbol, content_hash: Symbol` | — | Set or update the content integrity hash. |
+| `set_course_content_hash` | Admin | `course_id: Symbol, content_hash: Option<Bytes>` | — | Set, update (`Some`, 1-128 bytes) or clear (`None`) the content integrity hash. |
 | `set_course_difficulty` | Admin | `course_id: Symbol, difficulty: u32` | — | Set difficulty (0=beginner, 1=intermediate, 2=advanced). |
 | `set_course_tags` | Admin | `course_id: Symbol, tags: Vec<Symbol>` | — | Set tags for course categorization. |
 | `update_course_version` | Admin | `course_id: Symbol` | — | Increment course content version. |
-| `set_course_prerequisites` | Admin | `course_id: Symbol, prerequisites: Vec<Symbol>` | — | Set prerequisite courses. |
+| `set_prerequisites` | Admin | `course_id: Symbol, prerequisites: Vec<Symbol>` | — | Set prerequisite courses. |
 
 #### Learner Progress
 
 | Function | Auth | Parameters | Returns | Description |
 |---|---|---|---|---|
 | `enroll` | Learner | `learner: Address, course_id: Symbol` | — | Enroll in a course. |
-| `enroll_checked` | Learner | `learner: Address, course_id: Symbol, expected_content_hash: Option<Symbol>` | — | Enroll with content hash verification. |
+| `enroll_checked` | Learner | `learner: Address, course_id: Symbol, expected_content_hash: Option<Bytes>` | — | Enroll with content hash verification. |
 | `complete_module` | Learner | `learner: Address, course_id: Symbol, module_id: Symbol` | — | Mark a module complete (sequential ordering enforced). |
 | `batch_complete_module` | Learner | `learner: Address, course_id: Symbol, module_ids: Vec<Symbol>` | — | Complete multiple modules atomically. |
 | `submit_quiz_score` | Learner | `learner: Address, course_id: Symbol, quiz_id: Symbol, score: u32` | — | Submit a quiz score (0-100). |
 | `batch_submit_quiz_score` | Learner | `learner: Address, course_id: Symbol, quiz_scores: Vec<(Symbol, u32)>` | — | Submit multiple quiz scores (partial failures skipped). |
 | `retake_quiz` | Learner | `learner: Address, course_id: Symbol, quiz_id: Symbol, new_score: u32` | — | Retake a quiz with a higher score. |
+| `delegate_progress` | Learner | `learner: Address, delegate: Address` | — | Authorize a delegate to submit progress on the learner's behalf. |
+| `revoke_delegation` | Learner | `learner: Address, delegate: Address` | — | Revoke a previously authorized progress delegate. |
+| `complete_module_for` | Delegate | `delegate: Address, learner: Address, course_id: Symbol, module_id: Symbol` | — | Complete a module on behalf of a learner. |
+| `batch_complete_module_for` | Delegate | `delegate: Address, learner: Address, course_id: Symbol, module_ids: Vec<Symbol>` | — | Complete multiple modules on behalf of a learner. |
+| `submit_quiz_score_for` | Delegate | `delegate: Address, learner: Address, course_id: Symbol, quiz_id: Symbol, score: u32` | — | Submit a quiz score on behalf of a learner. |
+| `batch_submit_quiz_score_for` | Delegate | `delegate: Address, learner: Address, course_id: Symbol, quiz_scores: Vec<(Symbol, u32)>` | — | Submit multiple quiz scores on behalf of a learner. |
+| `retake_quiz_for` | Delegate | `delegate: Address, learner: Address, course_id: Symbol, quiz_id: Symbol, new_score: u32` | — | Retake a quiz on behalf of a learner. |
 
 #### Queries
 
 | Function | Auth | Parameters | Returns | Description |
 |---|---|---|---|---|
 | `get_progress` | — | `learner: Address, course_id: Symbol` | `ProgressInfo` | Full progress for a learner in a course. |
+| `course_exists` | — | `course_id: Symbol` | `bool` | Check whether a course is registered. |
+| `get_prerequisites` | — | `course_id: Symbol` | `Vec<Symbol>` | Get prerequisite course IDs for a course. |
+| `get_learner_courses` | — | `learner: Address` | `Vec<Symbol>` | List courses a learner is enrolled in. |
+| `get_course_content_hash` | — | `course_id: Symbol` | `Option<Bytes>` | Get the content integrity hash for a course. |
+| `get_achievements` | — | `learner: Address` | `Vec<Symbol>` | List achievement badges earned by a learner. |
+| `has_achievement` | — | `learner: Address, achievement: Symbol` | `bool` | Check whether a learner has earned an achievement. |
+
+#### Additional Public Entrypoints (`learn-token` & `credential-nft`)
+
+| Function | Contract | Description |
+|---|---|---|
+| `permit` | `learn-token` | Approve allowance via off-chain signature. |
+| `permit_nonce` | `learn-token` | Query current permit nonce for an owner. |
+| `decrease_allowance` | `learn-token` | Decrease spender allowance. |
+| `allowance_spender_count` | `learn-token` | Count active spenders for an owner. |
+| `prune_snapshots` | `learn-token` | Prune historical balance snapshots. |
+| `get_vesting_claimed` | `learn-token` | Query claimed vesting amount for a beneficiary. |
+| `proposal_count` | `learn-token` | Query total governance proposal count. |
+| `update_credential_metadata` | `credential-nft` | Update `metadata_uri` on an existing credential. |
+| `get_certificate_uri` | `credential-nft` | Query generated certificate URI for a learner and course. |
 | `get_completion_percentage` | — | `learner: Address, course_id: Symbol` | `u32` | Progress percentage (0-100) only. |
 | `export_progress` | — | `learner: Address, course_id: Symbol` | `ProgressExport` | Complete progress snapshot including all quiz results. |
 | `get_quiz_score` | — | `learner: Address, course_id: Symbol, quiz_id: Symbol` | `u32` | Verified score for one quiz. |
@@ -649,7 +676,7 @@ struct Course {
     module_ids: Vec<Symbol>,             // Ordered module identifiers
     quiz_ids: Vec<Symbol>,               // Quiz identifiers
     archived: bool,                      // Whether archived
-    content_hash: Symbol,                // Off-chain content hash (optional)
+    content_hash: Option<Bytes>,         // Off-chain content hash (None = unset)
     prerequisites: Vec<Symbol>,          // Required courses
     version: u32,                        // Content version
     updated_at: u64,                     // Last modification timestamp

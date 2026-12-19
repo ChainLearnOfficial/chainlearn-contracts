@@ -13,12 +13,11 @@ set -euo pipefail
 #   ./scripts/upgrade.sh testnet --multisig --co-signer <ADDRESS>
 #                                                   # Upgrade with multi-sig for learn-token (#604)
 #
-# Multi-sig upgrade process (#604):
+# Multi-sig upgrade process (#604, #708):
 #   Learn-token supports two-admin authorization via `upgrade_multisig`.
-#   The multi-sig upgrade is a two-step process:
-#     Step 1: Admin 1 (initiator/caller) invokes `upgrade_multisig` specifying the
-#             co-signer address and new WASM hash.
-#     Step 2: Admin 2 (co-signer) counter-signs the transaction.
+#   `upgrade_multisig` calls `caller.require_auth()` and `co_signer.require_auth()`
+#   in a single invocation, so both parties must sign the same transaction before
+#   submission (there is no separate asynchronous counter-sign step).
 #   Other contracts (credential-nft, progress-tracker) continue to use single-admin upgrade.
 #
 # Prerequisites:
@@ -283,7 +282,7 @@ upgrade_contract_multisig() {
         upgrade_version 2>/dev/null || echo "0")
     echo "    Current version: $current_version"
 
-    echo "    [Step 1/2] Initiating upgrade_multisig transaction..."
+    echo "    Invoking upgrade_multisig (requires both caller and co_signer auth in one transaction)..."
     soroban contract invoke \
         --id "$contract_id" \
         --source "$STELLAR_SECRET_KEY" \
@@ -294,7 +293,7 @@ upgrade_contract_multisig() {
         --caller "${CALLER_ADDRESS}" \
         --co_signer "$co_signer" \
         --new_wasm_hash "$wasm_hash"
-    echo "    [Step 2/2] Multi-sig authorization submitted and processed."
+    echo "    Multi-sig upgrade transaction submitted."
 
     # Verify the upgrade landed
     local new_version
