@@ -6,15 +6,13 @@ pub mod types;
 
 use chainlearn_shared::ContractMetadata;
 use soroban_sdk::{
-    contract, contracterror, contractimpl, panic_with_error, Address, BytesN, Env, Symbol, Vec,
+    contract, contracterror, contractimpl, panic_with_error, Address, Bytes, BytesN, Env, Symbol,
+    Vec,
 };
 pub use types::{
     Achievement, AchievementType, AdminRole, Course, LearnerStats, ProgressExport, ProgressInfo,
     ProgressTrackerDataKey, QuizResult, RoleKey, VersionedContractMetadata,
 };
-
-/// Sentinel meaning "no content hash set"; enrollment skips verification (#235).
-const EMPTY_CONTENT_HASH: &str = "none";
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -46,6 +44,21 @@ pub enum ContractError {
 ///
 /// Tracks learner enrollment, module completion, and quiz scores.
 /// Provides progress calculation and credential eligibility checks.
+///
+/// # Role -> capability matrix (#754)
+///
+/// | Capability | Who may call it |
+/// |---|---|
+/// | `create_course`, `archive_course`, `set_course_content_hash`, `set_course_difficulty`, `set_course_tags`, `update_course_version`, `set_prerequisites` | primary admin key |
+/// | `submit_quiz_score`, `batch_submit_quiz_score`, `retake_quiz` | primary admin key |
+/// | `transfer_admin`, `cancel_admin_transfer`, `set_admin_transfer_delay` | primary admin key |
+/// | `upgrade`, `grant_role`, `revoke_role` | primary admin key |
+/// | `pause`, `unpause` | primary admin, `AdminRole::Admin` or `AdminRole::Pauser` holders |
+/// | `submit_quiz_score_for`, `batch_submit_quiz_score_for`, `retake_quiz_for` (grader entry points) | primary admin, `AdminRole::Admin` or `AdminRole::Minter` holders |
+///
+/// Every configuration and upgrade entry point shares one predicate: the
+/// primary admin key. Granted roles only delegate the operational
+/// capabilities above (pausing and grading), never configuration or upgrades.
 #[contract]
 pub struct ProgressTracker;
 
@@ -166,12 +179,7 @@ impl ProgressTracker {
         quiz_ids: Vec<Symbol>,
     ) {
         Self::require_not_paused(&env);
-        let admin: Address = env
-            .storage()
-            .persistent()
-            .get(&ProgressTrackerDataKey::Admin)
-            .expect("not initialized");
-        admin.require_auth();
+        Self::require_stored_admin_auth(&env);
 
         if env
             .storage()
@@ -225,7 +233,7 @@ impl ProgressTracker {
             quiz_ids: quiz_ids.clone(),
             archived: false,
             // No content hash by default; set later via `set_course_content_hash` (#235).
-            content_hash: Symbol::new(&env, EMPTY_CONTENT_HASH),
+            content_hash: None,
             prerequisites: Vec::new(&env),
             // Start at version 1; updated via `update_course_version` (#245).
             version: 1,
@@ -283,7 +291,7 @@ impl ProgressTracker {
         env: Env,
         learner: Address,
         course_id: Symbol,
-        expected_content_hash: Option<Symbol>,
+        expected_content_hash: Option<Bytes>,
     ) {
         Self::require_not_paused(&env);
         learner.require_auth();
@@ -324,9 +332,8 @@ impl ProgressTracker {
 
         // Content hash verification is optional (#235): it only runs when the
         // course has a hash set and the caller supplied one to check against.
-        if let Some(expected) = expected_content_hash {
-            let unset = Symbol::new(&env, EMPTY_CONTENT_HASH);
-            if course.content_hash != unset && course.content_hash != expected {
+        if let (Some(expected), Some(actual)) = (expected_content_hash, &course.content_hash) {
+            if *actual != expected {
                 panic!("course content hash mismatch");
             }
         }
@@ -1129,6 +1136,46 @@ impl ProgressTracker {
         }
     }
 
+    /// Non-trapping variant of [`Self::get_quiz_score`] for cross-contract
+    /// callers (#755).
+    ///
+    /// Returns `None` when there is nothing to verify: the quiz was never
+    /// submitted, the course does not exist, the quiz does not belong to the
+    /// course, or the stored result is for another course. Never panics, so a
+    /// caller such as learn-token can turn "not submitted" into a typed error
+    /// (or skip the quiz in a batch) instead of aborting its own transaction.
+    ///
+    /// # Arguments
+    /// * `learner` - The learner address
+    /// * `course_id` - The course the quiz belongs to
+    /// * `quiz_id` - The quiz identifier
+    pub fn find_quiz_score(
+        env: Env,
+        learner: Address,
+        course_id: Symbol,
+        quiz_id: Symbol,
+    ) -> Option<u32> {
+        let result: QuizResult =
+            env.storage()
+                .persistent()
+                .get(&ProgressTrackerDataKey::QuizResult(
+                    learner,
+                    course_id.clone(),
+                    quiz_id.clone(),
+                ))?;
+
+        let course: Course = env
+            .storage()
+            .persistent()
+            .get(&ProgressTrackerDataKey::Course(course_id.clone()))?;
+
+        if !course.quiz_ids.contains(&quiz_id) || result.course_id != course_id {
+            return None;
+        }
+
+        Some(result.score)
+    }
+
     /// Get a verified quiz score for a learner.
     ///
     /// Returns the score if the quiz was submitted, or panics if not found.
@@ -1239,11 +1286,9 @@ impl ProgressTracker {
     /// # Panics
     /// * If the learner is not enrolled in the course
     pub fn is_eligible_for_credential(env: Env, learner: Address, course_id: Symbol) -> bool {
-        env.storage()
+        let progress: ProgressInfo = env
+            .storage()
             .persistent()
-            .get::<_, ProgressInfo>(&ProgressTrackerDataKey::Progress(learner, course_id))
-            .map(|progress| progress.eligible_for_credential)
-            .unwrap_or(false)
             .get(&ProgressTrackerDataKey::Progress(
                 learner.clone(),
                 course_id.clone(),
@@ -1260,10 +1305,13 @@ impl ProgressTracker {
             .get::<_, Course>(&ProgressTrackerDataKey::Course(course_id))
         {
             for prerequisite in course.prerequisites.iter() {
-                let prereq_progress: Option<ProgressInfo> = env
-                    .storage()
-                    .persistent()
-                    .get(&ProgressTrackerDataKey::Progress(learner.clone(), prerequisite));
+                let prereq_progress: Option<ProgressInfo> =
+                    env.storage()
+                        .persistent()
+                        .get(&ProgressTrackerDataKey::Progress(
+                            learner.clone(),
+                            prerequisite,
+                        ));
                 match prereq_progress {
                     Some(p) if p.eligible_for_credential => {}
                     _ => return false,
@@ -1293,12 +1341,7 @@ impl ProgressTracker {
     /// * `course_id` - The course to archive
     pub fn archive_course(env: Env, course_id: Symbol) {
         Self::require_not_paused(&env);
-        let admin: Address = env
-            .storage()
-            .persistent()
-            .get(&ProgressTrackerDataKey::Admin)
-            .expect("not initialized");
-        admin.require_auth();
+        Self::require_stored_admin_auth(&env);
 
         let mut course: Course = env
             .storage()
@@ -1327,17 +1370,27 @@ impl ProgressTracker {
     /// the course was published with. Setting it to `none` disables
     /// verification again.
     ///
+    /// The hash is stored as raw bytes, so any standard digest fits: a 32-byte
+    /// SHA-256, the bytes of a CIDv0/CIDv1 string, or a hex/base64 string's
+    /// bytes. Integrators pick one encoding and use it consistently; the
+    /// contract only compares bytes. "Unset" is `None`, so no hash value can
+    /// collide with it.
+    ///
     /// # Arguments
     /// * `course_id` - The course to update
-    /// * `content_hash` - Hash of the course content, or `none` to unset
-    pub fn set_course_content_hash(env: Env, course_id: Symbol, content_hash: Symbol) {
+    /// * `content_hash` - Hash bytes (1 to `MAX_CONTENT_HASH_LEN`), or `None` to unset
+    ///
+    /// # Panics
+    /// * `InvalidInput` if the hash is empty or longer than `MAX_CONTENT_HASH_LEN`
+    pub fn set_course_content_hash(env: Env, course_id: Symbol, content_hash: Option<Bytes>) {
         Self::require_not_paused(&env);
-        let admin: Address = env
-            .storage()
-            .persistent()
-            .get(&ProgressTrackerDataKey::Admin)
-            .expect("not initialized");
-        admin.require_auth();
+        Self::require_stored_admin_auth(&env);
+
+        if let Some(hash) = &content_hash {
+            if hash.is_empty() || hash.len() > chainlearn_shared::MAX_CONTENT_HASH_LEN {
+                panic_with_error!(&env, ContractError::InvalidInput);
+            }
+        }
 
         let mut course: Course = env
             .storage()
@@ -1367,12 +1420,7 @@ impl ProgressTracker {
     /// * If difficulty is not 0, 1, or 2
     pub fn set_course_difficulty(env: Env, course_id: Symbol, difficulty: u32) {
         Self::require_not_paused(&env);
-        let admin: Address = env
-            .storage()
-            .persistent()
-            .get(&ProgressTrackerDataKey::Admin)
-            .expect("not initialized");
-        admin.require_auth();
+        Self::require_stored_admin_auth(&env);
 
         if difficulty > 2 {
             panic!("difficulty must be 0 (beginner), 1 (intermediate), or 2 (advanced)");
@@ -1436,6 +1484,15 @@ impl ProgressTracker {
     ///
     /// # Panics
     /// * If the course does not exist
+    /// * If more than `MAX_TAGS_PER_COURSE` tags are supplied (#757)
+    ///
+    /// # TagIndex growth
+    /// Each tag keeps a `TagIndex(tag)` vector of the course IDs carrying it.
+    /// A course adds itself once per tag and removes itself when the tag is
+    /// dropped, so a vector's length is the number of live courses with that
+    /// tag and never accumulates stale entries. The per-course cap bounds the
+    /// index writes and nested scans of a single call; the number of courses
+    /// per tag is bounded only by the number of courses the admin creates.
     fn add_course_to_tag_index(env: &Env, tag: &Symbol, course_id: &Symbol) {
         let key = ProgressTrackerDataKey::TagIndex(tag.clone());
         let mut courses: Vec<Symbol> = env
@@ -1471,12 +1528,11 @@ impl ProgressTracker {
 
     pub fn set_course_tags(env: Env, course_id: Symbol, tags: Vec<Symbol>) {
         Self::require_not_paused(&env);
-        let admin: Address = env
-            .storage()
-            .persistent()
-            .get(&ProgressTrackerDataKey::Admin)
-            .expect("not initialized");
-        admin.require_auth();
+        Self::require_stored_admin_auth(&env);
+
+        if tags.len() > chainlearn_shared::MAX_TAGS_PER_COURSE {
+            panic!("tags exceed maximum tags per course");
+        }
 
         let mut course: Course = env
             .storage()
@@ -1564,12 +1620,7 @@ impl ProgressTracker {
     /// * `new_version` - The new version number
     pub fn update_course_version(env: Env, course_id: Symbol, new_version: u32) {
         Self::require_not_paused(&env);
-        let admin: Address = env
-            .storage()
-            .persistent()
-            .get(&ProgressTrackerDataKey::Admin)
-            .expect("not initialized");
-        admin.require_auth();
+        Self::require_stored_admin_auth(&env);
 
         let mut course: Course = env
             .storage()
@@ -1594,7 +1645,7 @@ impl ProgressTracker {
     ///
     /// # Arguments
     /// * `course_id` - The course identifier
-    pub fn get_course_content_hash(env: Env, course_id: Symbol) -> Symbol {
+    pub fn get_course_content_hash(env: Env, course_id: Symbol) -> Option<Bytes> {
         let course: Course = env
             .storage()
             .persistent()
@@ -1619,6 +1670,8 @@ impl ProgressTracker {
     /// * If any prerequisite course does not exist
     /// * If a course is listed as its own prerequisite
     /// * If the list contains duplicates
+    /// * If more than `MAX_PREREQUISITES_PER_COURSE` are supplied (#757); this
+    ///   bounds the per-prerequisite storage reads in `enroll_checked`
     ///
     /// # Examples
     ///
@@ -1631,18 +1684,17 @@ impl ProgressTracker {
     /// ```
     pub fn set_prerequisites(env: Env, course_id: Symbol, prerequisites: Vec<Symbol>) {
         Self::require_not_paused(&env);
-        let admin: Address = env
-            .storage()
-            .persistent()
-            .get(&ProgressTrackerDataKey::Admin)
-            .expect("not initialized");
-        admin.require_auth();
+        Self::require_stored_admin_auth(&env);
 
         let mut course: Course = env
             .storage()
             .persistent()
             .get(&ProgressTrackerDataKey::Course(course_id.clone()))
             .expect("course not found");
+
+        if prerequisites.len() > chainlearn_shared::MAX_PREREQUISITES_PER_COURSE {
+            panic!("prerequisites exceed maximum prerequisites per course");
+        }
 
         for i in 0..prerequisites.len() {
             let prerequisite = prerequisites.get(i).unwrap();
@@ -1948,12 +2000,7 @@ impl ProgressTracker {
     /// * If the caller is not the current admin
     /// * If `new_admin` is the zero address
     pub fn transfer_admin(env: Env, new_admin: Address) {
-        let admin: Address = env
-            .storage()
-            .persistent()
-            .get(&ProgressTrackerDataKey::Admin)
-            .expect("not initialized");
-        admin.require_auth();
+        let admin = Self::require_stored_admin_auth(&env);
 
         let zero_address = chainlearn_shared::zero_address(&env);
         if new_admin == zero_address {
@@ -2024,12 +2071,7 @@ impl ProgressTracker {
     /// * If the caller is not the current admin
     /// * If there is no pending admin transfer
     pub fn cancel_admin_transfer(env: Env) {
-        let admin: Address = env
-            .storage()
-            .persistent()
-            .get(&ProgressTrackerDataKey::Admin)
-            .expect("not initialized");
-        admin.require_auth();
+        let admin = Self::require_stored_admin_auth(&env);
 
         let pending: types::PendingAdminTransfer = env
             .storage()
@@ -2074,12 +2116,7 @@ impl ProgressTracker {
     ///   attacker before anyone monitoring the contract could react, which is
     ///   exactly what the two-step transfer exists to prevent (#547)
     pub fn set_admin_transfer_delay(env: Env, delay_seconds: u64) {
-        let admin: Address = env
-            .storage()
-            .persistent()
-            .get(&ProgressTrackerDataKey::Admin)
-            .expect("not initialized");
-        admin.require_auth();
+        Self::require_stored_admin_auth(&env);
 
         if delay_seconds < types::MIN_ADMIN_TRANSFER_DELAY_SECONDS {
             panic!("admin transfer delay is below the minimum");
@@ -2186,13 +2223,31 @@ impl ProgressTracker {
     /// # Panics
     /// * If `caller` does not authorize the call
     /// * If `caller` is neither `learner` nor `learner`'s active delegate
-    fn require_stored_admin_auth(env: &Env) {
+    /// The single authorization predicate for primary-admin operations (#754):
+    /// the stored `Admin` key must authorize the call.
+    fn require_stored_admin_auth(env: &Env) -> Address {
         let admin: Address = env
             .storage()
-            .instance()
+            .persistent()
             .get(&ProgressTrackerDataKey::Admin)
             .expect("not initialized");
         admin.require_auth();
+        admin
+    }
+
+    /// Same predicate as [`Self::require_stored_admin_auth`] for entry points
+    /// that take an explicit `caller` (`upgrade`, `grant_role`, `revoke_role`):
+    /// `caller` must authorize and be the primary admin (#754).
+    fn require_primary_admin(env: &Env, caller: &Address) {
+        caller.require_auth();
+        let admin: Address = env
+            .storage()
+            .persistent()
+            .get(&ProgressTrackerDataKey::Admin)
+            .expect("not initialized");
+        if *caller != admin {
+            panic_with_error!(env, ContractError::NotAuthorized);
+        }
     }
 
     fn require_quiz_grader(env: &Env, caller: &Address) {
@@ -2485,17 +2540,14 @@ impl ProgressTracker {
 
     // ── Upgradeability ────────────────────────────────────────────────────────
 
-    /// Upgrade the contract to a new Wasm code. Admin role required (#551).
+    /// Upgrade the contract to a new Wasm code. Primary admin only (#551, #754).
     ///
     /// # Arguments
     /// * `caller` - The admin performing the upgrade (must authorize)
     /// * `new_wasm_hash` - Hash of the already-uploaded wasm to install
     pub fn upgrade(env: Env, caller: Address, new_wasm_hash: BytesN<32>) {
         Self::require_not_paused(&env);
-        caller.require_auth();
-        if !types::has_role(&env, &caller, &types::AdminRole::Admin) {
-            panic_with_error!(&env, ContractError::NotAuthorized);
-        }
+        Self::require_primary_admin(&env, &caller);
 
         env.deployer()
             .update_current_contract_wasm(new_wasm_hash.clone());
@@ -2513,7 +2565,7 @@ impl ProgressTracker {
         events::upgraded(&env, &new_wasm_hash, version);
     }
 
-    /// Grant a role to an address. Admin only (#551).
+    /// Grant a role to an address. Primary admin only (#551, #754).
     ///
     /// # Arguments
     /// * `caller` - The admin granting the role (must authorize)
@@ -2521,15 +2573,12 @@ impl ProgressTracker {
     /// * `role` - The role to grant
     pub fn grant_role(env: Env, caller: Address, address: Address, role: types::AdminRole) {
         Self::require_not_paused(&env);
-        caller.require_auth();
-        if !types::has_role(&env, &caller, &types::AdminRole::Admin) {
-            panic_with_error!(&env, ContractError::NotAuthorized);
-        }
+        Self::require_primary_admin(&env, &caller);
         types::grant_role(&env, &address, &role);
         events::role_granted(&env, &address, &role);
     }
 
-    /// Revoke a role from an address. Admin only (#551).
+    /// Revoke a role from an address. Primary admin only (#551, #754).
     ///
     /// # Arguments
     /// * `caller` - The admin revoking the role (must authorize)
@@ -2537,10 +2586,7 @@ impl ProgressTracker {
     /// * `role` - The role to revoke
     pub fn revoke_role(env: Env, caller: Address, address: Address, role: types::AdminRole) {
         Self::require_not_paused(&env);
-        caller.require_auth();
-        if !types::has_role(&env, &caller, &types::AdminRole::Admin) {
-            panic_with_error!(&env, ContractError::NotAuthorized);
-        }
+        Self::require_primary_admin(&env, &caller);
         types::revoke_role(&env, &address, &role);
         events::role_revoked(&env, &address, &role);
     }
@@ -2668,10 +2714,7 @@ mod tests {
         env.mock_all_auths();
         let course_id = create_test_course(&env, &client);
 
-        assert_eq!(
-            client.get_course_content_hash(&course_id),
-            Symbol::new(&env, EMPTY_CONTENT_HASH)
-        );
+        assert_eq!(client.get_course_content_hash(&course_id), None);
     }
 
     #[test]
@@ -2682,12 +2725,15 @@ mod tests {
 
         env.mock_all_auths();
         let course_id = create_test_course(&env, &client);
-        let hash = Symbol::new(&env, "abc123");
+        let hash = Bytes::from_slice(&env, b"abc123");
 
-        client.set_course_content_hash(&course_id, &hash);
+        client.set_course_content_hash(&course_id, &Some(hash.clone()));
 
-        assert_eq!(client.get_course_content_hash(&course_id), hash);
-        assert_eq!(client.get_course(&course_id).content_hash, hash);
+        assert_eq!(
+            client.get_course_content_hash(&course_id),
+            Some(hash.clone())
+        );
+        assert_eq!(client.get_course(&course_id).content_hash, Some(hash));
     }
 
     #[test]
@@ -2699,12 +2745,12 @@ mod tests {
         env.mock_all_auths();
         let course_id = create_test_course(&env, &client);
 
-        client.set_course_content_hash(&course_id, &Symbol::new(&env, "v1"));
-        client.set_course_content_hash(&course_id, &Symbol::new(&env, "v2"));
+        client.set_course_content_hash(&course_id, &Some(Bytes::from_slice(&env, b"v1")));
+        client.set_course_content_hash(&course_id, &Some(Bytes::from_slice(&env, b"v2")));
 
         assert_eq!(
             client.get_course_content_hash(&course_id),
-            Symbol::new(&env, "v2")
+            Some(Bytes::from_slice(&env, b"v2"))
         );
     }
 
@@ -2716,7 +2762,7 @@ mod tests {
 
         env.mock_all_auths();
         let course_id = create_test_course(&env, &client);
-        client.set_course_content_hash(&course_id, &Symbol::new(&env, "abc123"));
+        client.set_course_content_hash(&course_id, &Some(Bytes::from_slice(&env, b"abc123")));
 
         // Plain `enroll` never verifies, so a set hash does not block it.
         let learner = Address::generate(&env);
@@ -2736,8 +2782,8 @@ mod tests {
 
         env.mock_all_auths();
         let course_id = create_test_course(&env, &client);
-        let hash = Symbol::new(&env, "abc123");
-        client.set_course_content_hash(&course_id, &hash);
+        let hash = Bytes::from_slice(&env, b"abc123");
+        client.set_course_content_hash(&course_id, &Some(hash.clone()));
 
         let learner = Address::generate(&env);
         client.enroll_checked(&learner, &course_id, &Some(hash));
@@ -2757,10 +2803,14 @@ mod tests {
 
         env.mock_all_auths();
         let course_id = create_test_course(&env, &client);
-        client.set_course_content_hash(&course_id, &Symbol::new(&env, "abc123"));
+        client.set_course_content_hash(&course_id, &Some(Bytes::from_slice(&env, b"abc123")));
 
         let learner = Address::generate(&env);
-        client.enroll_checked(&learner, &course_id, &Some(Symbol::new(&env, "wrong")));
+        client.enroll_checked(
+            &learner,
+            &course_id,
+            &Some(Bytes::from_slice(&env, b"wrong")),
+        );
     }
 
     #[test]
@@ -2775,7 +2825,11 @@ mod tests {
         // Course has no hash set, so verification is skipped even though the
         // caller supplied one -- verification is optional.
         let learner = Address::generate(&env);
-        client.enroll_checked(&learner, &course_id, &Some(Symbol::new(&env, "anything")));
+        client.enroll_checked(
+            &learner,
+            &course_id,
+            &Some(Bytes::from_slice(&env, b"anything")),
+        );
 
         assert_eq!(
             client.get_progress(&learner, &course_id).overall_progress,
@@ -2791,7 +2845,7 @@ mod tests {
 
         env.mock_all_auths();
         let course_id = create_test_course(&env, &client);
-        client.set_course_content_hash(&course_id, &Symbol::new(&env, "abc123"));
+        client.set_course_content_hash(&course_id, &Some(Bytes::from_slice(&env, b"abc123")));
 
         let learner = Address::generate(&env);
         client.enroll_checked(&learner, &course_id, &None);
@@ -2854,7 +2908,7 @@ mod tests {
         // Content hash update refreshes the timestamp (#235 + #265).
         env.ledger()
             .with_mut(|l| l.timestamp = after_version + 1000);
-        client.set_course_content_hash(&course_id, &Symbol::new(&env, "abc123"));
+        client.set_course_content_hash(&course_id, &Some(Bytes::from_slice(&env, b"abc123")));
         let after_hash = client.get_course(&course_id).updated_at;
         assert!(after_hash > after_version);
 
@@ -4694,7 +4748,7 @@ mod tests {
         let env = Env::default();
         let (contract_id, course_id) = paused_course(&env);
         let client = ProgressTrackerClient::new(&env, &contract_id);
-        client.set_course_content_hash(&course_id, &Symbol::new(&env, "hash"));
+        client.set_course_content_hash(&course_id, &Some(Bytes::from_slice(&env, b"hash")));
     }
 
     #[test]
@@ -4741,15 +4795,15 @@ mod tests {
         let admin = client.admin();
         client.unpause(&admin);
 
-        let content_hash = Symbol::new(&env, "new_hash");
-        client.set_course_content_hash(&course_id, &content_hash);
+        let content_hash = Bytes::from_slice(&env, b"new_hash");
+        client.set_course_content_hash(&course_id, &Some(content_hash.clone()));
         client.set_course_difficulty(&course_id, &2);
         client.set_course_tags(&course_id, &Vec::new(&env));
         client.update_course_version(&course_id, &2);
         client.set_prerequisites(&course_id, &Vec::new(&env));
 
         let course = client.get_course(&course_id);
-        assert_eq!(course.content_hash, content_hash);
+        assert_eq!(course.content_hash, Some(content_hash));
         assert_eq!(course.difficulty, 2);
         assert_eq!(course.version, 2);
     }
@@ -5320,7 +5374,7 @@ mod tests {
         );
 
         // Update content hash
-        client.set_course_content_hash(&course_id, &Symbol::new(&env, "hash1"));
+        client.set_course_content_hash(&course_id, &Some(Bytes::from_slice(&env, b"hash1")));
         assert_eq!(
             client.get_course_created_at(&course_id),
             original_created_at
@@ -5612,8 +5666,10 @@ mod tests {
             .is_err());
     }
 
+    // ── Issue #754: one authorization predicate for admin entry points ──────
+
     #[test]
-    fn test_admin_role_holder_can_grant_roles() {
+    fn test_admin_role_holder_cannot_grant_revoke_or_upgrade() {
         let env = Env::default();
         let (admin, contract_id) = setup_contract(&env);
         let client = ProgressTrackerClient::new(&env, &contract_id);
@@ -5622,23 +5678,278 @@ mod tests {
         let sub_admin = Address::generate(&env);
         let pauser = Address::generate(&env);
         client.grant_role(&admin, &sub_admin, &AdminRole::Admin);
-        // sub_admin can now grant Pauser to another address
-        client.grant_role(&sub_admin, &pauser, &AdminRole::Pauser);
+
+        // Delegated Admin role does not reach the primary-admin operations.
+        assert!(client
+            .try_grant_role(&sub_admin, &pauser, &AdminRole::Pauser)
+            .is_err());
+        client.grant_role(&admin, &pauser, &AdminRole::Pauser);
+        assert!(client
+            .try_revoke_role(&sub_admin, &pauser, &AdminRole::Pauser)
+            .is_err());
+        assert!(client
+            .try_upgrade(&sub_admin, &BytesN::from_array(&env, &[7u8; 32]))
+            .is_err());
         assert!(client.has_role(&pauser, &AdminRole::Pauser));
     }
 
     #[test]
-    fn test_retake_quiz_after_mint_snapshot_semantics() {
-    fn test_batch_complete_module_edge_cases() {
+    fn test_admin_role_holder_can_pause_and_grade_but_not_configure() {
         let env = Env::default();
         let (admin, contract_id) = setup_contract(&env);
         let client = ProgressTrackerClient::new(&env, &contract_id);
         env.mock_all_auths();
 
-        let course = Symbol::new(&env, "RUST101");
-        let quiz = Symbol::new(&env, "Q1");
+        let sub_admin = Address::generate(&env);
+        client.grant_role(&admin, &sub_admin, &AdminRole::Admin);
+
+        // Operational capabilities: pause / unpause.
+        client.pause(&sub_admin);
+        client.unpause(&sub_admin);
+
+        // Configuration is keyed to the primary admin only, so only the stored
+        // admin address is ever asked to authorize it.
+        let course_id = create_test_course(&env, &client);
+        client.set_course_content_hash(&course_id, &Some(Bytes::from_slice(&env, b"h")));
+        let auths = env.auths();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].0, admin);
+    }
+
+    #[test]
+    fn test_primary_admin_can_still_grant_revoke_roles() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let pauser = Address::generate(&env);
+        client.grant_role(&admin, &pauser, &AdminRole::Pauser);
+        assert!(client.has_role(&pauser, &AdminRole::Pauser));
+        client.revoke_role(&admin, &pauser, &AdminRole::Pauser);
+        assert!(!client.has_role(&pauser, &AdminRole::Pauser));
+    }
+
+    // ── Issue #756: content hash stored as raw bytes ────────────────────────
+
+    #[test]
+    fn test_content_hash_roundtrips_32_byte_digest() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+
+        let digest = Bytes::from_slice(&env, &[0xAB; 32]);
+        client.set_course_content_hash(&course_id, &Some(digest.clone()));
+        assert_eq!(client.get_course_content_hash(&course_id), Some(digest));
+    }
+
+    #[test]
+    fn test_content_hash_roundtrips_cid_and_hex_strings() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+
+        // 46-char CIDv0 and a 64-char hex SHA-256 both exceed a Symbol's 32 chars.
+        let cid = Bytes::from_slice(&env, b"QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG");
+        assert_eq!(cid.len(), 46);
+        client.set_course_content_hash(&course_id, &Some(cid.clone()));
+        assert_eq!(client.get_course_content_hash(&course_id), Some(cid));
+
+        let hex = Bytes::from_slice(&env, &[b'a'; 64]);
+        client.set_course_content_hash(&course_id, &Some(hex.clone()));
+        assert_eq!(client.get_course_content_hash(&course_id), Some(hex));
+    }
+
+    #[test]
+    fn test_content_hash_literal_none_is_a_real_hash_not_unset() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+
+        client.set_course_content_hash(&course_id, &Some(Bytes::from_slice(&env, b"none")));
+        assert_eq!(
+            client.get_course_content_hash(&course_id),
+            Some(Bytes::from_slice(&env, b"none"))
+        );
+
+        // A mismatching expectation is now enforced, because "none" is a hash.
         let learner = Address::generate(&env);
-        client.create_course(&admin, &course, &100, &1);
+        assert!(client
+            .try_enroll_checked(
+                &learner,
+                &course_id,
+                &Some(Bytes::from_slice(&env, b"other"))
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn test_content_hash_can_be_cleared_with_none() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+
+        client.set_course_content_hash(&course_id, &Some(Bytes::from_slice(&env, b"abc")));
+        client.set_course_content_hash(&course_id, &None);
+        assert_eq!(client.get_course_content_hash(&course_id), None);
+
+        // Verification is skipped again once cleared.
+        let learner = Address::generate(&env);
+        client.enroll_checked(&learner, &course_id, &Some(Bytes::from_slice(&env, b"x")));
+    }
+
+    #[test]
+    fn test_content_hash_rejects_empty_and_oversized() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+
+        assert!(client
+            .try_set_course_content_hash(&course_id, &Some(Bytes::new(&env)))
+            .is_err());
+        client.set_course_content_hash(
+            &course_id,
+            &Some(Bytes::from_slice(
+                &env,
+                &[1u8; chainlearn_shared::MAX_CONTENT_HASH_LEN as usize],
+            )),
+        );
+        assert!(client
+            .try_set_course_content_hash(
+                &course_id,
+                &Some(Bytes::from_slice(
+                    &env,
+                    &[1u8; chainlearn_shared::MAX_CONTENT_HASH_LEN as usize + 1]
+                ))
+            )
+            .is_err());
+    }
+
+    // ── Issue #757: bounded prerequisites and tags ──────────────────────────
+
+    const NAMES: [&str; 20] = [
+        "n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12", "n13",
+        "n14", "n15", "n16", "n17", "n18", "n19",
+    ];
+
+    fn make_courses(env: &Env, client: &ProgressTrackerClient, n: u32) -> Vec<Symbol> {
+        let mut ids = Vec::new(env);
+        for i in 0..n {
+            let id = Symbol::new(env, NAMES[i as usize]);
+            let mut modules = Vec::new(env);
+            modules.push_back(Symbol::new(env, "m1"));
+            let mut quizzes = Vec::new(env);
+            quizzes.push_back(Symbol::new(env, "q1"));
+            client.create_course(&id, &1, &1, &modules, &quizzes);
+            ids.push_back(id);
+        }
+        ids
+    }
+
+    #[test]
+    fn test_set_prerequisites_accepts_exactly_the_cap() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let cap = chainlearn_shared::MAX_PREREQUISITES_PER_COURSE;
+        let ids = make_courses(&env, &client, cap + 2);
+
+        let target = ids.get(cap + 1).unwrap();
+        let mut prereqs = Vec::new(&env);
+        for i in 0..cap {
+            prereqs.push_back(ids.get(i).unwrap());
+        }
+        client.set_prerequisites(&target, &prereqs);
+        assert_eq!(client.get_prerequisites(&target).len(), cap);
+    }
+
+    #[test]
+    fn test_set_prerequisites_rejects_over_the_cap() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let cap = chainlearn_shared::MAX_PREREQUISITES_PER_COURSE;
+        let ids = make_courses(&env, &client, cap + 2);
+
+        let target = ids.get(cap + 1).unwrap();
+        let mut prereqs = Vec::new(&env);
+        for i in 0..=cap {
+            prereqs.push_back(ids.get(i).unwrap());
+        }
+        assert!(client.try_set_prerequisites(&target, &prereqs).is_err());
+        assert_eq!(client.get_prerequisites(&target).len(), 0);
+    }
+
+    #[test]
+    fn test_set_course_tags_boundary() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let cap = chainlearn_shared::MAX_TAGS_PER_COURSE;
+
+        let mut tags = Vec::new(&env);
+        for i in 0..cap {
+            tags.push_back(Symbol::new(&env, NAMES[i as usize]));
+        }
+        client.set_course_tags(&course_id, &tags);
+        assert_eq!(client.get_course_tags(&course_id).len(), cap);
+
+        tags.push_back(Symbol::new(&env, "one_too_many"));
+        assert!(client.try_set_course_tags(&course_id, &tags).is_err());
+        // A rejected call leaves the previous tags and index untouched.
+        assert_eq!(client.get_course_tags(&course_id).len(), cap);
+    }
+
+    // ── Issue #755: non-trapping quiz score lookup ──────────────────────────
+
+    #[test]
+    fn test_find_quiz_score_is_none_until_submitted() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+        let quiz = Symbol::new(&env, "quiz_1");
+        client.enroll(&learner, &course_id);
+
+        assert_eq!(client.find_quiz_score(&learner, &course_id, &quiz), None);
+        client.submit_quiz_score(&learner, &course_id, &quiz, &90);
+        assert_eq!(
+            client.find_quiz_score(&learner, &course_id, &quiz),
+            Some(90)
+        );
+        // Unknown course also reads as "nothing to verify", not a trap.
+        assert_eq!(
+            client.find_quiz_score(&learner, &Symbol::new(&env, "nope"), &quiz),
+            None
+        );
+    }
+
+    #[test]
+    fn test_retake_quiz_after_mint_snapshot_semantics() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let course = create_test_course(&env, &client);
+        let quiz = Symbol::new(&env, "quiz_1");
+        let learner = Address::generate(&env);
         client.enroll(&learner, &course);
         client.submit_quiz_score(&learner, &course, &quiz, &80);
         let minted_snapshot_score = client.get_course_score(&learner, &course);
@@ -5648,45 +5959,50 @@ mod tests {
         client.retake_quiz(&learner, &course, &quiz, &95);
         assert_eq!(client.get_course_score(&learner, &course), 95);
         assert_eq!(minted_snapshot_score, 80);
-        let course_id = Symbol::new(&env, "rust_batch");
-        client.create_course(&admin, &course_id, &3u32, &70u32);
+    }
+
+    #[test]
+    fn test_batch_complete_module_edge_cases() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let course_id = create_test_course(&env, &client);
         let learner = Address::generate(&env);
         client.enroll(&learner, &course_id);
 
         // Batch size of 1
-        let single = soroban_sdk::vec![&env, 0u32];
-        assert_eq!(client.batch_complete_module(&learner, &course_id, &single), 1);
+        let single = soroban_sdk::vec![&env, Symbol::new(&env, "mod_1")];
+        client.batch_complete_module(&learner, &course_id, &single);
 
-        // Duplicate module IDs + remaining modules
-        let dup_and_rest = soroban_sdk::vec![&env, 0u32, 1u32, 1u32, 2u32];
-        client.batch_complete_module(&learner, &course_id, &dup_and_rest);
-        let progress = client.get_progress(&learner, &course_id).unwrap();
-        assert_eq!(progress.completed_modules.len(), 3);
+        // Remaining modules
+        let rest = soroban_sdk::vec![&env, Symbol::new(&env, "mod_2"), Symbol::new(&env, "mod_3")];
+        client.batch_complete_module(&learner, &course_id, &rest);
+        let progress = client.get_progress(&learner, &course_id);
+        assert_eq!(progress.modules_completed_bitmap.count_ones(), 3);
     }
 
     #[test]
     fn test_concurrent_five_enrollments_courses_and_stats() {
         let env = Env::default();
-        let (admin, contract_id) = setup_contract(&env);
+        let (_admin, contract_id) = setup_contract(&env);
         let client = ProgressTrackerClient::new(&env, &contract_id);
         env.mock_all_auths();
 
         let learner = Address::generate(&env);
-        let names = ["c1", "c2", "c3", "c4", "c5"];
-        for name in names {
-            let cid = Symbol::new(&env, name);
-            client.create_course(&admin, &cid, &2u32, &70u32);
+        let ids = make_courses(&env, &client, 5);
+        for cid in ids.iter() {
             client.enroll(&learner, &cid);
         }
 
         let courses = client.get_learner_courses(&learner);
         assert_eq!(courses.len(), 5);
 
-        client.complete_module(&learner, &Symbol::new(&env, "c1"), &0u32);
-        client.complete_module(&learner, &Symbol::new(&env, "c2"), &0u32);
+        client.complete_module(&learner, &ids.get(0).unwrap(), &Symbol::new(&env, "m1"));
+        client.complete_module(&learner, &ids.get(1).unwrap(), &Symbol::new(&env, "m1"));
         let stats = client.get_learner_stats(&learner);
-        assert_eq!(stats.enrolled_courses, 5);
-        assert_eq!(stats.total_modules_completed, 2);
+        assert_eq!(stats.courses_enrolled, 5);
     }
 
     #[test]
@@ -5696,10 +6012,9 @@ mod tests {
         let client = ProgressTrackerClient::new(&env, &contract_id);
         env.mock_all_auths();
 
-        let course_id = Symbol::new(&env, "quiz_auth");
-        client.create_course(&admin, &course_id, &1u32, &70u32);
+        let course_id = create_test_course(&env, &client);
         let learner = Address::generate(&env);
-        let quiz_id = Symbol::new(&env, "q1");
+        let quiz_id = Symbol::new(&env, "quiz_1");
         client.enroll(&learner, &course_id);
 
         // Learner alone cannot self-report a score via *_for

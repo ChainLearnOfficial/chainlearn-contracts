@@ -23,6 +23,12 @@ const MAX_REWARD_AMOUNT: i128 = (MAX_QUIZ_SCORE as i128) * BASE_REWARD_PER_POINT
 #[soroban_sdk::contractclient(name = "ProgressTrackerClient")]
 pub trait ProgressTrackerInterface {
     fn get_quiz_score(env: Env, learner: Address, course_id: Symbol, quiz_id: Symbol) -> u32;
+    fn find_quiz_score(
+        env: Env,
+        learner: Address,
+        course_id: Symbol,
+        quiz_id: Symbol,
+    ) -> Option<u32>;
 }
 
 #[contracterror]
@@ -126,7 +132,9 @@ impl LearnToken {
     /// Fetch a verified quiz score from the progress-tracker in a single
     /// cross-contract call (#217).
     ///
-    /// Calls `env.invoke_contract` directly rather than going through
+    /// Returns `None` when the tracker has no verified score for the quiz.
+    ///
+    /// Calls `env.try_invoke_contract` directly rather than going through
     /// `ProgressTrackerClient::new(...)`, so no client wrapper is constructed
     /// per hop (#133). The tracker address and the `get_quiz_score` function
     /// `Symbol` are passed in already-built so batch callers can resolve them
@@ -140,12 +148,19 @@ impl LearnToken {
         learner: &Address,
         course_id: &Symbol,
         quiz_id: &Symbol,
-    ) -> u32 {
-        env.invoke_contract(
+    ) -> Option<u32> {
+        // `try_invoke_contract` so a missing record (or any failure inside the
+        // tracker) comes back as `None` instead of trapping this transaction
+        // (#755). Callers map `None` to a typed error, a skip or a failed
+        // estimate.
+        match env.try_invoke_contract::<Option<u32>, soroban_sdk::Error>(
             progress_tracker,
             get_quiz_score_fn,
             (learner, course_id, quiz_id).into_val(env),
-        )
+        ) {
+            Ok(Ok(score)) => score,
+            _ => None,
+        }
     }
 }
 
@@ -353,8 +368,8 @@ impl LearnToken {
     pub fn accept_transfer_restriction(env: Env) -> Result<(), ContractError> {
         let admin = storage::get_admin(&env);
         admin.require_auth();
-        let pending =
-            storage::get_pending_transfer_restriction(&env).ok_or(ContractError::NoPendingRestriction)?; // no pending transfer restriction
+        let pending = storage::get_pending_transfer_restriction(&env)
+            .ok_or(ContractError::NoPendingRestriction)?; // no pending transfer restriction
         let effective_at = pending
             .initiated_at
             .saturating_add(storage::TRANSFER_RESTRICTION_DELAY_SECONDS);
@@ -915,14 +930,16 @@ impl LearnToken {
         // Verify score by querying the progress-tracker contract via a single
         // direct cross-contract call (#217, #133).
         let progress_tracker = storage::get_progress_tracker(&env);
+        // A quiz the tracker has no record for is a typed error, not a trap (#755).
         let score: u32 = Self::fetch_quiz_score(
             &env,
             &progress_tracker,
-            &Symbol::new(&env, "get_quiz_score"),
+            &Symbol::new(&env, "find_quiz_score"),
             &learner,
             &course_id,
             &quiz_id,
-        );
+        )
+        .ok_or(ContractError::InvalidScore)?;
 
         if score == 0 {
             return Err(ContractError::InvalidScore);
@@ -995,8 +1012,9 @@ impl LearnToken {
     /// Claim token rewards for completing multiple quizzes in a batch.
     ///
     /// Iterates through `quiz_ids`, claiming rewards for each. Each quiz is processed
-    /// independently. Partial failures (e.g. already claimed, score 0) do not block
-    /// successful claims in the batch.
+    /// independently. Partial failures (e.g. already claimed, quiz not submitted,
+    /// score 0) do not block successful claims in the batch; the returned list holds
+    /// only the quizzes that were claimed, so any quiz ID missing from it was skipped.
     ///
     /// # Arguments
     /// * `learner` - The learner claiming the rewards (must authorize)
@@ -1019,7 +1037,7 @@ impl LearnToken {
         // and reuse them for every quiz, rather than rebuilding both on each
         // loop iteration (#217).
         let progress_tracker = storage::get_progress_tracker(&env);
-        let get_quiz_score_fn = Symbol::new(&env, "get_quiz_score");
+        let get_quiz_score_fn = Symbol::new(&env, "find_quiz_score");
         let max_supply = storage::get_max_supply(&env);
 
         let mut current_supply = storage::get_total_supply(&env);
@@ -1042,14 +1060,18 @@ impl LearnToken {
                 continue;
             }
 
-            let score: u32 = Self::fetch_quiz_score(
+            // A quiz with no submitted score is skipped like any other partial
+            // failure instead of trapping the whole batch (#755).
+            let Some(score) = Self::fetch_quiz_score(
                 &env,
                 &progress_tracker,
                 &get_quiz_score_fn,
                 &learner,
                 &course_id,
                 &quiz_id,
-            );
+            ) else {
+                continue;
+            };
 
             if score == 0 || score > MAX_QUIZ_SCORE {
                 continue;
@@ -1152,14 +1174,16 @@ impl LearnToken {
         }
 
         let progress_tracker = storage::get_progress_tracker(&env);
-        let score: u32 = Self::fetch_quiz_score(
+        let Some(score) = Self::fetch_quiz_score(
             &env,
             &progress_tracker,
-            &Symbol::new(&env, "get_quiz_score"),
+            &Symbol::new(&env, "find_quiz_score"),
             &learner,
             &course_id,
             &quiz_id,
-        );
+        ) else {
+            return fail("quiz not submitted");
+        };
 
         if score == 0 {
             return fail("score must be greater than 0");
@@ -3045,7 +3069,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "quiz not submitted")]
     fn test_claim_reward_rejects_unverified_score() {
         let env = Env::default();
         let (_, lt_contract_id, _) = setup(&env);
@@ -3054,10 +3077,13 @@ mod tests {
         let learner = Address::generate(&env);
         env.mock_all_auths();
 
-        // Try to claim without submitting a quiz — should panic
+        // Claiming without a submitted quiz is a typed error, not a trap (#755)
         let course_id = Symbol::new(&env, "math_101");
         let quiz_id = Symbol::new(&env, "quiz_math_101");
-        client.claim_reward(&learner, &course_id, &quiz_id);
+        assert_eq!(
+            client.try_claim_reward(&learner, &course_id, &quiz_id),
+            Err(Ok(ContractError::InvalidScore))
+        );
     }
 
     // ── #31: progress-tracker wiring is readable after initialize ───────────
@@ -4329,7 +4355,12 @@ mod tests {
         let mut batch = Vec::new(&env);
         batch.push_back(quiz_ids[1].clone());
         batch.push_back(quiz_ids[2].clone());
-        assert_eq!(client.batch_claim_reward(&learner, &course_id, &batch).len(), 0);
+        assert_eq!(
+            client
+                .batch_claim_reward(&learner, &course_id, &batch)
+                .len(),
+            0
+        );
         assert_eq!(client.balance(&learner), 0);
         assert_eq!(client.get_claim_history(&learner).len(), 0);
 
@@ -4343,7 +4374,12 @@ mod tests {
         client.add_to_whitelist(&learner);
         client.mint(&admin, &learner, &100);
         client.claim_reward(&learner, &course_id, &quiz_ids[0]);
-        assert_eq!(client.batch_claim_reward(&learner, &course_id, &batch).len(), 2);
+        assert_eq!(
+            client
+                .batch_claim_reward(&learner, &course_id, &batch)
+                .len(),
+            2
+        );
         assert_eq!(client.balance(&learner), 100 + 3 * 8_000);
         assert_eq!(client.get_claim_history(&learner).len(), 3);
 
@@ -4405,7 +4441,12 @@ mod tests {
         let mut batch = Vec::new(&env);
         batch.push_back(quiz_ids[1].clone());
         batch.push_back(quiz_ids[2].clone());
-        assert_eq!(client.batch_claim_reward(&learner, &course_id, &batch).len(), 0);
+        assert_eq!(
+            client
+                .batch_claim_reward(&learner, &course_id, &batch)
+                .len(),
+            0
+        );
         assert_eq!(client.balance(&learner), 5_000);
 
         // The fully-vested 10_000 claim exceeds the cap and stays claimable.
@@ -4450,7 +4491,12 @@ mod tests {
         let mut batch = Vec::new(&env);
         batch.push_back(quiz_ids[1].clone());
         batch.push_back(quiz_ids[2].clone());
-        assert_eq!(client.batch_claim_reward(&learner, &course_id, &batch).len(), 2);
+        assert_eq!(
+            client
+                .batch_claim_reward(&learner, &course_id, &batch)
+                .len(),
+            2
+        );
         assert_eq!(client.balance(&learner), 100 + 3 * 8_000);
 
         client.claim_vested(&beneficiary);
@@ -5419,7 +5465,12 @@ mod tests {
         for quiz_id in &quiz_ids[1..] {
             batch.push_back(quiz_id.clone());
         }
-        assert_eq!(client.batch_claim_reward(&learner, &course_id, &batch).len(), 3);
+        assert_eq!(
+            client
+                .batch_claim_reward(&learner, &course_id, &batch)
+                .len(),
+            3
+        );
 
         let history = client.get_claim_history(&learner);
         assert_eq!(history.len(), 4);
@@ -5762,17 +5813,107 @@ mod tests {
     #[test]
     fn test_set_balance_extends_balance_ttl() {
         let env = Env::default();
-        let (_admin, contract_id, _tracker) = setup_contract(&env);
+        let (admin, contract_id, _tracker) = setup(&env);
         let client = LearnTokenClient::new(&env, &contract_id);
         env.mock_all_auths();
 
         let holder = Address::generate(&env);
-        client.mint(&holder, &1_000);
+        client.mint(&admin, &holder, &1_000);
         let ttl = env.as_contract(&contract_id, || {
             env.storage()
                 .persistent()
-                .get_ttl(&TokenDataKey::Balance(holder.clone()))
+                .get_ttl(&storage::TokenDataKey::Balance(holder.clone()))
         });
         assert!(ttl >= chainlearn_shared::PERSISTENT_TTL_THRESHOLD);
+    }
+
+    // ── Issue #755: a missing quiz score is a typed error, not a trap ───────
+
+    #[test]
+    fn test_claim_reward_for_unsubmitted_quiz_returns_invalid_score() {
+        let env = Env::default();
+        let (_admin, lt_id, pt_id) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_id);
+        let pt_client = progress_tracker::ProgressTrackerClient::new(&env, &pt_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let course_id = Symbol::new(&env, "rust_101");
+        let submitted = [Symbol::new(&env, "quiz_1")];
+        create_course_with_quiz_scores(&env, &pt_client, &learner, &course_id, &submitted, &[80]);
+
+        // Never submitted, unknown quiz, and unknown course all return the error.
+        for (course, quiz) in [
+            (course_id.clone(), Symbol::new(&env, "quiz_9")),
+            (Symbol::new(&env, "ghost"), Symbol::new(&env, "quiz_1")),
+        ] {
+            assert_eq!(
+                client.try_claim_reward(&learner, &course, &quiz),
+                Err(Ok(ContractError::InvalidScore))
+            );
+        }
+        assert_eq!(client.balance(&learner), 0);
+    }
+
+    #[test]
+    fn test_estimate_claim_gas_reports_unsubmitted_quiz() {
+        let env = Env::default();
+        let (_admin, lt_id, _pt_id) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let estimate = client.estimate_claim_gas(
+            &learner,
+            &Symbol::new(&env, "rust_101"),
+            &Symbol::new(&env, "quiz_1"),
+        );
+        assert!(!estimate.would_succeed);
+        assert_eq!(estimate.estimated_reward, 0);
+        assert_eq!(
+            estimate.failure_reason,
+            SorobanString::from_str(&env, "quiz not submitted")
+        );
+    }
+
+    #[test]
+    fn test_batch_claim_reward_skips_unsubmitted_quizzes() {
+        let env = Env::default();
+        let (_admin, lt_id, pt_id) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_id);
+        let pt_client = progress_tracker::ProgressTrackerClient::new(&env, &pt_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let course_id = Symbol::new(&env, "rust_101");
+        // quiz_1 and quiz_3 are submitted; quiz_2 is a course quiz nobody
+        // submitted, and quiz_typo does not exist at all.
+        let quiz_ids = [
+            Symbol::new(&env, "quiz_1"),
+            Symbol::new(&env, "quiz_2"),
+            Symbol::new(&env, "quiz_3"),
+        ];
+        let mut module_ids = Vec::new(&env);
+        module_ids.push_back(Symbol::new(&env, "mod_1"));
+        let mut ids = Vec::new(&env);
+        for q in &quiz_ids {
+            ids.push_back(q.clone());
+        }
+        pt_client.create_course(&course_id, &1, &3, &module_ids, &ids);
+        pt_client.enroll(&learner, &course_id);
+        pt_client.submit_quiz_score(&learner, &course_id, &quiz_ids[0], &80);
+        pt_client.submit_quiz_score(&learner, &course_id, &quiz_ids[2], &60);
+
+        let mut batch = Vec::new(&env);
+        batch.push_back(quiz_ids[0].clone());
+        batch.push_back(quiz_ids[1].clone());
+        batch.push_back(Symbol::new(&env, "quiz_typo"));
+        batch.push_back(quiz_ids[2].clone());
+
+        let claimed = client.batch_claim_reward(&learner, &course_id, &batch);
+        assert_eq!(claimed.len(), 2);
+        assert_eq!(claimed.get(0).unwrap(), quiz_ids[0]);
+        assert_eq!(claimed.get(1).unwrap(), quiz_ids[2]);
+        assert_eq!(client.balance(&learner), (80 + 60) * BASE_REWARD_PER_POINT);
     }
 }

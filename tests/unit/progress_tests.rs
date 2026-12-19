@@ -285,7 +285,7 @@ mod progress_unit_tests {
                 q
             },
             archived: false,
-            content_hash: Symbol::new(&env, "none"),
+            content_hash: None,
             prerequisites: Vec::new(&env),
             version: 1,
             updated_at: env.ledger().timestamp(),
@@ -1597,7 +1597,7 @@ mod progress_unit_tests {
 
         assert_eq!(submitted.len(), 1);
         assert_eq!(submitted.get(0).unwrap(), Symbol::new(&env, "quiz_1"));
-        
+
         let progress = client.get_progress(&learner, &course_id);
         assert_eq!(progress.quizzes_submitted, 1);
         assert_eq!(
@@ -1629,10 +1629,10 @@ mod progress_unit_tests {
         assert_eq!(submitted.len(), 2);
         assert_eq!(submitted.get(0).unwrap(), Symbol::new(&env, "quiz_1"));
         assert_eq!(submitted.get(1).unwrap(), Symbol::new(&env, "quiz_2"));
-        
+
         let progress = client.get_progress(&learner, &course_id);
         assert_eq!(progress.quizzes_submitted, 2);
-        
+
         // The first score (80) should be recorded, not the duplicate (95)
         assert_eq!(
             client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1")),
@@ -1665,7 +1665,7 @@ mod progress_unit_tests {
 
         // No quizzes should be submitted; returned Vec should be empty
         assert_eq!(submitted.len(), 0);
-        
+
         let progress = client.get_progress(&learner, &course_id);
         assert_eq!(progress.quizzes_submitted, 0);
     }
@@ -1692,10 +1692,10 @@ mod progress_unit_tests {
         assert_eq!(submitted.len(), 2);
         assert_eq!(submitted.get(0).unwrap(), Symbol::new(&env, "quiz_1"));
         assert_eq!(submitted.get(1).unwrap(), Symbol::new(&env, "quiz_2"));
-        
+
         let progress = client.get_progress(&learner, &course_id);
         assert_eq!(progress.quizzes_submitted, 2);
-        
+
         assert_eq!(
             client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1")),
             85
@@ -1719,10 +1719,10 @@ mod progress_unit_tests {
 
         // Mixed batch: some valid, some invalid
         let mut scores = Vec::new(&env);
-        scores.push_back((Symbol::new(&env, "quiz_1"), 80u32));       // Valid
-        scores.push_back((Symbol::new(&env, "nonexistent"), 70u32));  // Invalid: doesn't exist
-        scores.push_back((Symbol::new(&env, "quiz_2"), 150u32));      // Invalid: score > 100
-        scores.push_back((Symbol::new(&env, "quiz_2"), 90u32));       // Valid
+        scores.push_back((Symbol::new(&env, "quiz_1"), 80u32)); // Valid
+        scores.push_back((Symbol::new(&env, "nonexistent"), 70u32)); // Invalid: doesn't exist
+        scores.push_back((Symbol::new(&env, "quiz_2"), 150u32)); // Invalid: score > 100
+        scores.push_back((Symbol::new(&env, "quiz_2"), 90u32)); // Valid
 
         let submitted = client.batch_submit_quiz_score(&learner, &course_id, &scores);
 
@@ -1730,13 +1730,13 @@ mod progress_unit_tests {
         assert_eq!(submitted.len(), 2);
         assert_eq!(submitted.get(0).unwrap(), Symbol::new(&env, "quiz_1"));
         assert_eq!(submitted.get(1).unwrap(), Symbol::new(&env, "quiz_2"));
-        
+
         // Skipped entries should NOT appear in the returned Vec
         assert!(!submitted.contains(&Symbol::new(&env, "nonexistent")));
-        
+
         let progress = client.get_progress(&learner, &course_id);
         assert_eq!(progress.quizzes_submitted, 2);
-        
+
         assert_eq!(
             client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1")),
             80
@@ -2738,13 +2738,7 @@ mod progress_unit_tests {
         client.delegate_progress(&learner, &delegate);
         client.revoke_delegation(&learner);
 
-        let result = client.try_retake_quiz_for(
-            &delegate,
-            &learner,
-            &course_id,
-            &quiz_id,
-            &80,
-        );
+        let result = client.try_retake_quiz_for(&delegate, &learner, &course_id, &quiz_id, &80);
         assert!(result.is_err());
     }
 

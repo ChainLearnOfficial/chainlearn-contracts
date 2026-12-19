@@ -10,7 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking Changes
 - learn-token and credential-nft now return distinct `ContractError` variants for pause, restriction, allowance, governance, admin-transfer, and mint failures that previously reused unrelated variants (#726, #743). New variants are appended at the end of each enum, so existing discriminants are unchanged, but integrations matching on the old values (for example `AlreadyInitialized` from pause/unpause, `NotFound` from mint eligibility checks, or `NotAuthorized` from zero-address checks) must be updated.
 
+### Changed
+- progress-tracker `Course.content_hash` is now `Option<Bytes>` (1-128 bytes, `MAX_CONTENT_HASH_LEN`) instead of a 32-character `Symbol`, so a 32-byte digest, a CID or a hex SHA-256 fits. `None` replaces the `"none"` sentinel, so no hash value collides with "unset". `set_course_content_hash`, `get_course_content_hash`, `enroll_checked` and the `content_hash_set` event change accordingly. Existing courses must have their hash re-set after the upgrade (#756)
+- progress-tracker `set_prerequisites` and `set_course_tags` reject more than `MAX_PREREQUISITES_PER_COURSE` / `MAX_TAGS_PER_COURSE` (16 each) entries, bounding enrollment cost and tag-index writes (#757)
+- progress-tracker admin entry points share one predicate: the primary admin key. `upgrade`, `grant_role` and `revoke_role` no longer accept a delegated `AdminRole::Admin` holder; delegated roles keep `pause`/`unpause` (Pauser or Admin) and grading (Minter or Admin). The role to capability matrix is documented on the contract (#754)
+- learn-token `claim_reward` returns `InvalidScore` for a quiz the tracker has no score for, `batch_claim_reward` skips such quizzes, and `estimate_claim_gas` reports `quiz not submitted`, instead of trapping (#755)
+
 ### Added
+- progress-tracker `find_quiz_score` returns `Option<u32>` without trapping, for cross-contract callers (#755)
 - `.github/PULL_REQUEST_TEMPLATE.md` mirroring the `CONTRIBUTING.md` pull request
   requirements (summary, changes, testing, breaking changes, security checklist) (#565)
 - Gas benchmark regression check in CI: `scripts/estimate-gas.sh` now compares
