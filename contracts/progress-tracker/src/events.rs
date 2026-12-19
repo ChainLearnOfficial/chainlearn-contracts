@@ -151,6 +151,17 @@ pub fn course_archived(env: &Env, course_id: &Symbol) {
     env.events().publish(topics, ());
 }
 
+/// Emitted when an admin unarchives a course (#762).
+///
+/// Topics: ["course_unarchived", course_id] — same course slot as
+/// `course_archived`, so an indexer can follow one course's lifecycle with a
+/// single filter shape.
+/// Data: none — every field is already indexed.
+pub fn course_unarchived(env: &Env, course_id: &Symbol) {
+    let topics = (Symbol::new(env, "course_unarchived"), course_id.clone());
+    env.events().publish(topics, ());
+}
+
 /// Emitted when a course's content hash is set or updated (#235).
 ///
 /// Topics: ["content_hash_set", course_id] — same course slot as the other

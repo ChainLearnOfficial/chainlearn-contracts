@@ -49,7 +49,7 @@ pub enum ContractError {
 ///
 /// | Capability | Who may call it |
 /// |---|---|
-/// | `create_course`, `archive_course`, `set_course_content_hash`, `set_course_difficulty`, `set_course_tags`, `update_course_version`, `set_prerequisites` | primary admin key |
+/// | `create_course`, `archive_course`, `unarchive_course`, `set_course_content_hash`, `set_course_difficulty`, `set_course_tags`, `update_course_version`, `set_prerequisites` | primary admin key |
 /// | `submit_quiz_score`, `batch_submit_quiz_score`, `retake_quiz` | primary admin key |
 /// | `transfer_admin`, `cancel_admin_transfer`, `set_admin_transfer_delay` | primary admin key |
 /// | `upgrade`, `grant_role`, `revoke_role` | primary admin key |
@@ -73,6 +73,10 @@ impl ProgressTracker {
         {
             return Err(ContractError::AlreadyInitialized);
         }
+        let zero_address = chainlearn_shared::zero_address(&env);
+        if admin == zero_address {
+            return Err(ContractError::InvalidAddress);
+        }
         types::write_entry(&env, &ProgressTrackerDataKey::Admin, &admin);
         // Grant Admin role to the initial admin (#551).
         types::grant_role(&env, &admin, &types::AdminRole::Admin);
@@ -93,7 +97,8 @@ impl ProgressTracker {
     ///
     /// Lets external tools (indexers, block explorers, upgrade tooling)
     /// identify which contract and release is deployed, and how many times
-    /// it has been upgraded in place, without inferring it from behavior.
+    /// it has been upgraded in place via [`Self::upgrade`], without inferring
+    /// it from behavior.
     pub fn contract_metadata(env: Env) -> VersionedContractMetadata {
         let metadata = env
             .storage()
@@ -111,10 +116,8 @@ impl ProgressTracker {
 
     /// Get the contract's on-chain upgrade counter on its own (#219).
     ///
-    /// Starts at `0` for a never-upgraded contract. progress-tracker has no
-    /// in-place upgrade mechanism yet, so this only ever reads back the
-    /// value set at `initialize()` today; it is queryable now so indexers
-    /// and future upgrade tooling have a stable key to bump and read.
+    /// Starts at `0` for a never-upgraded contract and is incremented by
+    /// [`Self::upgrade`] on every in-place upgrade.
     pub fn contract_version(env: Env) -> u32 {
         env.storage()
             .persistent()
@@ -565,12 +568,6 @@ impl ProgressTracker {
         if !was_eligible && progress.eligible_for_credential {
             progress.completed_version = Some(course.version);
         }
-
-        types::write_entry(
-            &env,
-            &ProgressTrackerDataKey::Progress(learner.clone(), course_id.clone()),
-            progress,
-        );
 
         events::module_completed(
             env,
@@ -1362,6 +1359,40 @@ impl ProgressTracker {
         );
 
         events::course_archived(&env, &course_id);
+    }
+
+    /// Unarchive a course, re-allowing new enrollments (#762). Admin only.
+    ///
+    /// Reverses [`Self::archive_course`]. Existing progress is untouched.
+    ///
+    /// # Arguments
+    /// * `course_id` - The course to unarchive
+    ///
+    /// # Panics
+    /// * If the course is not currently archived
+    pub fn unarchive_course(env: Env, course_id: Symbol) {
+        Self::require_not_paused(&env);
+        Self::require_stored_admin_auth(&env);
+
+        let mut course: Course = env
+            .storage()
+            .persistent()
+            .get(&ProgressTrackerDataKey::Course(course_id.clone()))
+            .expect("course not found");
+
+        if !course.archived {
+            panic!("course not archived");
+        }
+
+        course.archived = false;
+        course.updated_at = env.ledger().timestamp();
+        types::write_entry(
+            &env,
+            &ProgressTrackerDataKey::Course(course_id.clone()),
+            &course,
+        );
+
+        events::course_unarchived(&env, &course_id);
     }
 
     /// Set or update the content hash for a course. Admin only (#235).
@@ -2650,6 +2681,19 @@ mod tests {
     // ── Issue #107: initialize() stores contract name/version metadata ──────
 
     #[test]
+    fn test_initialize_rejects_zero_address() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, ProgressTracker);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        let zero = chainlearn_shared::zero_address(&env);
+        assert_eq!(
+            client.try_initialize(&zero),
+            Ok(Err(ContractError::InvalidAddress))
+        );
+    }
+
+    #[test]
     fn test_initialize_stores_contract_metadata() {
         let env = Env::default();
         let (admin, contract_id) = setup_contract(&env);
@@ -3884,6 +3928,56 @@ mod tests {
         assert_eq!(
             topics,
             (Symbol::new(&env, "course_archived"), course_id).into_val(&env)
+        );
+    }
+
+    // ─── Issue #762: unarchive_course ───────────────────────────────────
+
+    #[test]
+    fn test_unarchive_course_restores_enrollment() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        client.archive_course(&course_id);
+
+        let learner = Address::generate(&env);
+        assert!(client.try_enroll(&learner, &course_id).is_err());
+
+        client.unarchive_course(&course_id);
+        client.enroll(&learner, &course_id);
+    }
+
+    #[test]
+    #[should_panic(expected = "course not archived")]
+    fn test_unarchiving_non_archived_course_panics() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        client.unarchive_course(&course_id);
+    }
+
+    #[test]
+    fn test_unarchive_course_emits_course_unarchived_event() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        client.archive_course(&course_id);
+        client.unarchive_course(&course_id);
+
+        let events = env.events().all();
+        let (_, topics, _) = events.last().unwrap();
+        assert_eq!(
+            topics,
+            (Symbol::new(&env, "course_unarchived"), course_id).into_val(&env)
         );
     }
 
