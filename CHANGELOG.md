@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Breaking Changes
+- learn-token `restriction_updated` event data now carries the full `TransferRestriction` (for example `Cooldown(n)` or `MaxAmount(m)`) instead of a bare symbol (#725). Indexers that decoded the old symbol must decode the enum.
 - credential-nft `initialize()` now requires authorization from `admin`, and rejects the
   zero address with `InvalidAddress` (#734). Deployment scripts must sign the call with the admin key.
 - credential-nft `accept_admin()` revokes the outgoing admin's `Admin`, `Minter` and `Pauser`
@@ -23,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - learn-token `claim_reward` returns `InvalidScore` for a quiz the tracker has no score for, `batch_claim_reward` skips such quizzes, and `estimate_claim_gas` reports `quiz not submitted`, instead of trapping (#755)
 
 ### Added
+- learn-token `balance_snapshot_recorded` and `restriction_cancelled` events, emitted by `record_balance_snapshot` and `cancel_transfer_restriction` (#724).
+- credential-nft `extend_contract_ttl()` and `bump_storage(credential_id)` keeper entry points. Every persistent write now extends the written entry's TTL and the instance TTL (#733).
 - progress-tracker `find_quiz_score` returns `Option<u32>` without trapping, for cross-contract callers (#755)
 - credential-nft `contract_initialized`, `admin_transfer_delay_set` events, and a
   `role_granted` event for the initial Admin role grant (#746)

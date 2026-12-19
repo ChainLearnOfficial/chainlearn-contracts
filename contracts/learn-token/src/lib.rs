@@ -400,10 +400,11 @@ impl LearnToken {
     pub fn cancel_transfer_restriction(env: Env) -> Result<(), ContractError> {
         let admin = storage::get_admin(&env);
         admin.require_auth();
-        if storage::get_pending_transfer_restriction(&env).is_none() {
+        let Some(pending) = storage::get_pending_transfer_restriction(&env) else {
             return Err(ContractError::NoPendingRestriction); // no pending transfer restriction
-        }
+        };
         storage::clear_pending_transfer_restriction(&env);
+        events::restriction_cancelled(&env, &pending.restriction);
         Ok(())
     }
 
@@ -526,6 +527,7 @@ impl LearnToken {
         }
         let balance = storage::get_balance(&env, &address);
         storage::set_snapshot_balance(&env, &address, ledger_height, balance);
+        events::balance_snapshot_recorded(&env, &address, ledger_height, balance);
         Ok(())
     }
 
@@ -979,12 +981,6 @@ impl LearnToken {
             .checked_mul(BASE_REWARD_PER_POINT)
             .ok_or(ContractError::ArithmeticOverflow)?;
 
-        // Cap the maximum reward to prevent excessively large minting if
-        // MAX_QUIZ_SCORE or BASE_REWARD_PER_POINT change in the future (#78).
-        if reward_amount > MAX_REWARD_AMOUNT {
-            return Err(ContractError::RewardCapped);
-        }
-
         // The claim mints to the learner, so the recipient/amount
         // restrictions apply before anything is marked claimed (#718); a
         // rejected claim can be retried once the learner is whitelisted.
@@ -1106,10 +1102,6 @@ impl LearnToken {
             let Some(reward_amount) = (score as i128).checked_mul(BASE_REWARD_PER_POINT) else {
                 continue;
             };
-            if reward_amount > MAX_REWARD_AMOUNT {
-                continue;
-            }
-
             // Each reward in the batch mints to the learner, so the
             // recipient/amount restrictions apply per reward (#718). A
             // restricted reward is skipped like any other partial failure

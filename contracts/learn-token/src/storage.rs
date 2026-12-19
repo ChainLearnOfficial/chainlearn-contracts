@@ -24,8 +24,6 @@ pub enum TokenDataKey {
     PendingTransferRestriction,
     /// Whitelist of addresses allowed to receive tokens when WhitelistOnly (#191).
     Whitelist(Address),
-    /// Snapshot of all balances at a given ledger height (#192).
-    Snapshot(u32),
     /// Maps (address, ledger_height) to the balance at that snapshot (#192).
     SnapshotBalance(SnapshotBalanceKey),
     /// Distinct ledger heights at which snapshots have been recorded.

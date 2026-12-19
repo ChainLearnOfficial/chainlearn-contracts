@@ -147,14 +147,7 @@ pub fn allowance_expired(env: &Env, owner: &Address, spender: &Address, expirati
 /// Data: (restriction,)
 pub fn restriction_updated(env: &Env, restriction: &super::storage::TransferRestriction) {
     let topics = (Symbol::new(env, "restriction_updated"),);
-    let restriction_str = match restriction {
-        super::storage::TransferRestriction::None => "None",
-        super::storage::TransferRestriction::WhitelistOnly => "WhitelistOnly",
-        super::storage::TransferRestriction::Cooldown(_) => "Cooldown",
-        super::storage::TransferRestriction::MaxAmount(_) => "MaxAmount",
-    };
-    env.events()
-        .publish(topics, (Symbol::new(env, restriction_str),));
+    env.events().publish(topics, (restriction.clone(),));
 }
 
 /// Emitted when an admin stages a delayed whitelist-only restriction (#447).
@@ -167,6 +160,26 @@ pub fn restriction_proposed(
     let topics = (Symbol::new(env, "restriction_proposed"),);
     env.events()
         .publish(topics, (restriction.clone(), initiated_at, effective_at));
+}
+
+/// Emitted when a staged transfer restriction is cancelled before it activates (#724).
+///
+/// Topics: ["restriction_cancelled"] — admin-only, contract-wide; no
+/// per-address query pattern to index.
+/// Data: (restriction,) — the cancelled restriction, mirroring `restriction_proposed`.
+pub fn restriction_cancelled(env: &Env, restriction: &super::storage::TransferRestriction) {
+    let topics = (Symbol::new(env, "restriction_cancelled"),);
+    env.events().publish(topics, (restriction.clone(),));
+}
+
+/// Emitted when an admin records a balance snapshot for an address (#724).
+///
+/// Topics: ["balance_snapshot_recorded", address] — indexed so "snapshots that
+/// include address X" is a topic filter instead of a scan.
+/// Data: (ledger_height, balance)
+pub fn balance_snapshot_recorded(env: &Env, address: &Address, ledger_height: u32, balance: i128) {
+    let topics = (Symbol::new(env, "balance_snapshot_recorded"), address.clone());
+    env.events().publish(topics, (ledger_height, balance));
 }
 
 /// Emitted when an address is added to or removed from the whitelist (#191).

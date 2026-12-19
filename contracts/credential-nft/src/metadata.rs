@@ -1,3 +1,4 @@
+use chainlearn_shared::{PERSISTENT_TTL_EXTEND_TO, PERSISTENT_TTL_THRESHOLD};
 use soroban_sdk::{contracttype, Address, BytesN, Env, IntoVal, String as SorobanString, Symbol, Val, Vec};
 
 /// Role-based access control roles, matching learn-token (#551).
@@ -173,6 +174,7 @@ fn bump_storage_size(env: &Env, delta: i64) {
     env.storage()
         .persistent()
         .set(&CredentialDataKey::StorageSize, &next);
+    extend_entry_ttl(env, &CredentialDataKey::StorageSize);
 }
 
 /// Write `value` to persistent storage at `key`, incrementing
@@ -186,9 +188,35 @@ where
 {
     let is_new = !env.storage().persistent().has(key);
     env.storage().persistent().set(key, value);
+    extend_entry_ttl(env, key);
+    extend_instance_ttl(env);
     if is_new {
         bump_storage_size(env, 1);
     }
+}
+
+/// Persistent TTL targets for credential entries (#733). These are the same
+/// threshold and extend-to values `learn-token` uses (`chainlearn_shared`):
+/// an entry is extended back to `PERSISTENT_TTL_EXTEND_TO` ledgers once its
+/// remaining TTL falls below `PERSISTENT_TTL_THRESHOLD`.
+///
+/// Soroban only extends a persistent entry's TTL through `extend_ttl`, so
+/// every persistent write path calls this (via `write_entry`) and the keeper
+/// entry points in `lib.rs` (`bump_storage`, `extend_contract_ttl`) call it too.
+pub fn extend_entry_ttl<K>(env: &Env, key: &K)
+where
+    K: IntoVal<Env, Val>,
+{
+    env.storage()
+        .persistent()
+        .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+}
+
+/// Extend the contract instance TTL to the same targets as persistent entries (#733).
+pub fn extend_instance_ttl(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
 }
 
 /// Remove `key` from persistent storage, decrementing [`get_storage_size`]

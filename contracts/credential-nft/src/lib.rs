@@ -180,6 +180,30 @@ impl CredentialNft {
         metadata::get_storage_size(&env)
     }
 
+    /// Extend the contract instance TTL to the shared persistent target (#733).
+    ///
+    /// Permissionless keeper entry point: it only bumps TTLs and never changes
+    /// credential state.
+    pub fn extend_contract_ttl(env: Env) {
+        metadata::extend_instance_ttl(&env);
+    }
+
+    /// Extend the TTL of one credential's `Credential`, `Revoked` and `Display`
+    /// entries, plus the contract instance (#733). Keys that do not exist are
+    /// skipped. Permissionless keeper entry point.
+    pub fn bump_storage(env: Env, credential_id: u64) {
+        metadata::extend_instance_ttl(&env);
+        for key in [
+            CredentialDataKey::Credential(credential_id),
+            CredentialDataKey::Revoked(credential_id),
+            CredentialDataKey::Display(credential_id),
+        ] {
+            if env.storage().persistent().has(&key) {
+                metadata::extend_entry_ttl(&env, &key);
+            }
+        }
+    }
+
     // ── Role-Based Access Control (#551) ──────────────────────────────────────
 
     /// Grant a role to an address. Admin only.
