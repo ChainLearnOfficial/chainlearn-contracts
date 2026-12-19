@@ -576,21 +576,23 @@ impl ProgressTracker {
         // Notify indexers the moment eligibility flips to true, instead of
         // requiring them to poll get_progress (#96).
         if !was_eligible && progress.eligible_for_credential {
-            events::credential_eligible(env, learner, course_id);
+            Self::award_eligibility_achievements(env, learner, course_id);
+        }
+    }
 
-            // Award FirstCourse achievement when learner becomes eligible for credential
-            Self::earn_achievement(
-                env,
-                learner,
-                AchievementType::FirstCourse,
-                Some(course_id.clone()),
-            );
+    fn award_eligibility_achievements(env: &Env, learner: &Address, course_id: &Symbol) {
+        events::credential_eligible(env, learner, course_id);
 
-            // Check for CourseMaster achievement (5 courses completed)
-            let stats = Self::get_learner_stats(env.clone(), learner.clone());
-            if stats.courses_completed >= 5 {
-                Self::earn_achievement(env, learner, AchievementType::CourseMaster, None);
-            }
+        Self::earn_achievement(
+            env,
+            learner,
+            AchievementType::FirstCourse,
+            Some(course_id.clone()),
+        );
+
+        let stats = Self::get_learner_stats(env.clone(), learner.clone());
+        if stats.courses_completed >= 5 {
+            Self::earn_achievement(env, learner, AchievementType::CourseMaster, None);
         }
     }
 
@@ -622,7 +624,7 @@ impl ProgressTracker {
         score: u32,
     ) {
         Self::require_not_paused(&env);
-        learner.require_auth();
+        Self::require_stored_admin_auth(&env);
 
         // Verify enrollment
         let mut progress: ProgressInfo = env
@@ -708,7 +710,7 @@ impl ProgressTracker {
         quiz_scores: Vec<(Symbol, u32)>,
     ) -> Vec<Symbol> {
         Self::require_not_paused(&env);
-        learner.require_auth();
+        Self::require_stored_admin_auth(&env);
 
         let mut progress: ProgressInfo = env
             .storage()
@@ -839,10 +841,19 @@ impl ProgressTracker {
 
         events::quiz_submitted(env, learner, course_id, &quiz_id, score);
 
+        if score == 100 {
+            Self::earn_achievement(
+                env,
+                learner,
+                AchievementType::PerfectScore,
+                Some(course_id.clone()),
+            );
+        }
+
         // Notify indexers the moment eligibility flips to true, instead of
         // requiring them to poll get_progress (#96).
         if !was_eligible && progress.eligible_for_credential {
-            events::credential_eligible(env, learner, course_id);
+            Self::award_eligibility_achievements(env, learner, course_id);
         }
 
         true
@@ -889,7 +900,7 @@ impl ProgressTracker {
         new_score: u32,
     ) {
         Self::require_not_paused(&env);
-        learner.require_auth();
+        Self::require_stored_admin_auth(&env);
         Self::retake_quiz_in_place(&env, &learner, &course_id, quiz_id, new_score);
     }
 
@@ -975,10 +986,19 @@ impl ProgressTracker {
 
         events::quiz_retaken(env, learner, course_id, &quiz_id, previous_score, new_score);
 
+        if new_score == 100 {
+            Self::earn_achievement(
+                env,
+                learner,
+                AchievementType::PerfectScore,
+                Some(course_id.clone()),
+            );
+        }
+
         // Notify indexers the moment eligibility flips to true, instead of
         // requiring them to poll get_progress (#96).
         if !was_eligible && progress.eligible_for_credential {
-            events::credential_eligible(env, learner, course_id);
+            Self::award_eligibility_achievements(env, learner, course_id);
         }
     }
 
@@ -1219,13 +1239,39 @@ impl ProgressTracker {
     /// # Panics
     /// * If the learner is not enrolled in the course
     pub fn is_eligible_for_credential(env: Env, learner: Address, course_id: Symbol) -> bool {
-        let progress: ProgressInfo = env
-            .storage()
+        env.storage()
             .persistent()
-            .get(&ProgressTrackerDataKey::Progress(learner, course_id))
+            .get::<_, ProgressInfo>(&ProgressTrackerDataKey::Progress(learner, course_id))
+            .map(|progress| progress.eligible_for_credential)
+            .unwrap_or(false)
+            .get(&ProgressTrackerDataKey::Progress(
+                learner.clone(),
+                course_id.clone(),
+            ))
             .expect("not enrolled");
 
-        progress.eligible_for_credential
+        if !progress.eligible_for_credential {
+            return false;
+        }
+
+        if let Some(course) = env
+            .storage()
+            .persistent()
+            .get::<_, Course>(&ProgressTrackerDataKey::Course(course_id))
+        {
+            for prerequisite in course.prerequisites.iter() {
+                let prereq_progress: Option<ProgressInfo> = env
+                    .storage()
+                    .persistent()
+                    .get(&ProgressTrackerDataKey::Progress(learner.clone(), prerequisite));
+                match prereq_progress {
+                    Some(p) if p.eligible_for_credential => {}
+                    _ => return false,
+                }
+            }
+        }
+
+        true
     }
 
     /// Get course configuration.
@@ -2140,6 +2186,24 @@ impl ProgressTracker {
     /// # Panics
     /// * If `caller` does not authorize the call
     /// * If `caller` is neither `learner` nor `learner`'s active delegate
+    fn require_stored_admin_auth(env: &Env) {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&ProgressTrackerDataKey::Admin)
+            .expect("not initialized");
+        admin.require_auth();
+    }
+
+    fn require_quiz_grader(env: &Env, caller: &Address) {
+        caller.require_auth();
+        if !types::has_role(env, caller, &types::AdminRole::Admin)
+            && !types::has_role(env, caller, &types::AdminRole::Minter)
+        {
+            panic_with_error!(env, ContractError::NotAuthorized);
+        }
+    }
+
     fn require_learner_or_delegate(env: &Env, caller: &Address, learner: &Address) {
         caller.require_auth();
 
@@ -2291,7 +2355,7 @@ impl ProgressTracker {
         score: u32,
     ) {
         Self::require_not_paused(&env);
-        Self::require_learner_or_delegate(&env, &caller, &learner);
+        Self::require_quiz_grader(&env, &caller);
 
         let mut progress: ProgressInfo = env
             .storage()
@@ -2350,7 +2414,7 @@ impl ProgressTracker {
         quiz_scores: Vec<(Symbol, u32)>,
     ) -> Vec<Symbol> {
         Self::require_not_paused(&env);
-        Self::require_learner_or_delegate(&env, &caller, &learner);
+        Self::require_quiz_grader(&env, &caller);
 
         let mut progress: ProgressInfo = env
             .storage()
@@ -2415,7 +2479,7 @@ impl ProgressTracker {
         new_score: u32,
     ) {
         Self::require_not_paused(&env);
-        Self::require_learner_or_delegate(&env, &caller, &learner);
+        Self::require_quiz_grader(&env, &caller);
         Self::retake_quiz_in_place(&env, &learner, &course_id, quiz_id, new_score);
     }
 
@@ -3633,6 +3697,36 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "prerequisite not completed")]
+    fn test_enroll_rejects_course_with_nonexistent_prerequisite() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let advanced = create_test_course(&env, &client);
+
+        // set_prerequisites validates that every prerequisite course exists,
+        // so a nonexistent one can't be set through the public API (#636).
+        // Write the bogus prerequisite directly into storage to exercise
+        // enrollment's own defensive check.
+        let mut course = client.get_course(&advanced);
+        course
+            .prerequisites
+            .push_back(Symbol::new(&env, "ghost_course"));
+        env.as_contract(&contract_id, || {
+            types::write_entry(
+                &env,
+                &ProgressTrackerDataKey::Course(advanced.clone()),
+                &course,
+            );
+        });
+
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &advanced);
+    }
+
+    #[test]
     fn test_enroll_unaffected_when_course_has_no_prerequisites() {
         let env = Env::default();
         let (admin, contract_id) = setup_contract(&env);
@@ -3646,6 +3740,96 @@ mod tests {
         assert_eq!(
             client.get_progress(&learner, &course_id).overall_progress,
             0
+        );
+    }
+
+    // ── Course archiving edge cases (#637) ────────────────────────────────
+
+    #[test]
+    #[should_panic(expected = "course already archived")]
+    fn test_archiving_already_archived_course_panics() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+
+        client.archive_course(&course_id);
+        client.archive_course(&course_id);
+    }
+
+    #[test]
+    #[should_panic(expected = "course is archived")]
+    fn test_enrolling_in_archived_course_panics() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        client.archive_course(&course_id);
+
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+    }
+
+    #[test]
+    fn test_completing_modules_in_archived_course_still_works() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+
+        // Enroll before the course is archived.
+        client.enroll(&learner, &course_id);
+        client.archive_course(&course_id);
+
+        // Existing progress is preserved: module completion still works for
+        // an already-enrolled learner even after the course is archived.
+        client.complete_module(&learner, &course_id, &Symbol::new(&env, "mod_1"));
+        assert!(client.get_progress(&learner, &course_id).overall_progress > 0);
+    }
+
+    #[test]
+    fn test_submitting_quiz_scores_in_archived_course_still_works() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+
+        client.enroll(&learner, &course_id);
+        client.archive_course(&course_id);
+
+        client.submit_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1"), &90);
+        assert_eq!(
+            client.get_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1")),
+            90
+        );
+    }
+
+    #[test]
+    fn test_archive_course_emits_course_archived_event() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+
+        client.archive_course(&course_id);
+
+        let events = env.events().all();
+        let (_, topics, _) = events.last().unwrap();
+        assert_eq!(
+            topics,
+            (Symbol::new(&env, "course_archived"), course_id).into_val(&env)
         );
     }
 
@@ -5445,6 +5629,7 @@ mod tests {
 
     #[test]
     fn test_retake_quiz_after_mint_snapshot_semantics() {
+    fn test_batch_complete_module_edge_cases() {
         let env = Env::default();
         let (admin, contract_id) = setup_contract(&env);
         let client = ProgressTrackerClient::new(&env, &contract_id);
@@ -5463,5 +5648,72 @@ mod tests {
         client.retake_quiz(&learner, &course, &quiz, &95);
         assert_eq!(client.get_course_score(&learner, &course), 95);
         assert_eq!(minted_snapshot_score, 80);
+        let course_id = Symbol::new(&env, "rust_batch");
+        client.create_course(&admin, &course_id, &3u32, &70u32);
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+
+        // Batch size of 1
+        let single = soroban_sdk::vec![&env, 0u32];
+        assert_eq!(client.batch_complete_module(&learner, &course_id, &single), 1);
+
+        // Duplicate module IDs + remaining modules
+        let dup_and_rest = soroban_sdk::vec![&env, 0u32, 1u32, 1u32, 2u32];
+        client.batch_complete_module(&learner, &course_id, &dup_and_rest);
+        let progress = client.get_progress(&learner, &course_id).unwrap();
+        assert_eq!(progress.completed_modules.len(), 3);
+    }
+
+    #[test]
+    fn test_concurrent_five_enrollments_courses_and_stats() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let names = ["c1", "c2", "c3", "c4", "c5"];
+        for name in names {
+            let cid = Symbol::new(&env, name);
+            client.create_course(&admin, &cid, &2u32, &70u32);
+            client.enroll(&learner, &cid);
+        }
+
+        let courses = client.get_learner_courses(&learner);
+        assert_eq!(courses.len(), 5);
+
+        client.complete_module(&learner, &Symbol::new(&env, "c1"), &0u32);
+        client.complete_module(&learner, &Symbol::new(&env, "c2"), &0u32);
+        let stats = client.get_learner_stats(&learner);
+        assert_eq!(stats.enrolled_courses, 5);
+        assert_eq!(stats.total_modules_completed, 2);
+    }
+
+    #[test]
+    fn test_quiz_score_requires_grader_or_admin_authority() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let course_id = Symbol::new(&env, "quiz_auth");
+        client.create_course(&admin, &course_id, &1u32, &70u32);
+        let learner = Address::generate(&env);
+        let quiz_id = Symbol::new(&env, "q1");
+        client.enroll(&learner, &course_id);
+
+        // Learner alone cannot self-report a score via *_for
+        assert!(client
+            .try_submit_quiz_score_for(&learner, &learner, &course_id, &quiz_id, &100u32)
+            .is_err());
+
+        // Authorized grader (Admin/Minter) can submit and retake scores
+        let grader = Address::generate(&env);
+        client.grant_role(&admin, &grader, &AdminRole::Minter);
+        client.submit_quiz_score_for(&grader, &learner, &course_id, &quiz_id, &80u32);
+        assert!(client
+            .try_retake_quiz_for(&learner, &learner, &course_id, &quiz_id, &95u32)
+            .is_err());
+        client.retake_quiz_for(&grader, &learner, &course_id, &quiz_id, &95u32);
     }
 }

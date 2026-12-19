@@ -84,6 +84,25 @@ impl CredentialNft {
         Ok(())
     }
 
+    /// Update the configured ProgressTracker contract address (admin only, #710).
+    pub fn set_progress_tracker(
+        env: Env,
+        admin: Address,
+        progress_tracker: Address,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        let stored_admin: Address = env
+            .storage()
+            .persistent()
+            .get(&CredentialDataKey::Admin)
+            .ok_or(ContractError::NotInitialized)?;
+        if admin != stored_admin {
+            return Err(ContractError::NotAuthorized);
+        }
+        metadata::write_entry(&env, &CredentialDataKey::ProgressTracker, &progress_tracker);
+        Ok(())
+    }
+
     /// Returns whether the contract has been initialized (#240).
     ///
     /// Read-only: performs a single storage existence check and never

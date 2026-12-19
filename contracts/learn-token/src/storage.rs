@@ -306,9 +306,12 @@ pub const TRANSFER_RESTRICTION_DELAY_SECONDS: u64 = 172_800;
 
 /// Store the in-flight pending admin transfer.
 pub fn set_pending_admin(env: &Env, pending: &PendingAdminTransfer) {
-    env.storage()
-        .persistent()
-        .set(&TokenDataKey::PendingAdmin, pending);
+    let key = TokenDataKey::PendingAdmin;
+    let is_new = !env.storage().persistent().has(&key);
+    env.storage().persistent().set(&key, pending);
+    if is_new {
+        track_entry_created(env);
+    }
 }
 
 /// Retrieve the in-flight pending admin transfer, if any.
@@ -318,9 +321,12 @@ pub fn get_pending_admin(env: &Env) -> Option<PendingAdminTransfer> {
 
 /// Clear the in-flight pending admin transfer (accepted or cancelled).
 pub fn clear_pending_admin(env: &Env) {
-    env.storage()
-        .persistent()
-        .remove(&TokenDataKey::PendingAdmin);
+    let key = TokenDataKey::PendingAdmin;
+    let existed = env.storage().persistent().has(&key);
+    env.storage().persistent().remove(&key);
+    if existed {
+        track_entry_removed(env);
+    }
 }
 
 /// Set the configurable admin-transfer delay, in seconds.
@@ -573,8 +579,12 @@ pub fn reduce_allowance(env: &Env, owner: &Address, spender: &Address, spend: i1
 /// Extend a temporary allowance entry's TTL so it survives at least until its
 /// `expiration_ledger`, since `set()` on temporary storage does not by itself
 /// guarantee the entry lives past the current ledger.
+const MAX_ALLOWANCE_TTL: u32 = 5_184_000;
+
 fn extend_allowance_ttl(env: &Env, data_key: &TokenDataKey, expiration_ledger: u32) {
-    let ttl = expiration_ledger.saturating_sub(env.ledger().sequence());
+    let ttl = expiration_ledger
+        .saturating_sub(env.ledger().sequence())
+        .min(MAX_ALLOWANCE_TTL);
     if ttl > 0 {
         env.storage().temporary().extend_ttl(data_key, ttl, ttl);
     }
@@ -750,11 +760,11 @@ pub fn remove_from_whitelist(env: &Env, address: &Address) {
 /// collected by the network.
 pub fn set_last_transfer_ledger(env: &Env, sender: &Address, ledger: u32) {
     let key = TokenDataKey::LastTransfer(sender.clone());
-    // Keep the entry alive for at least as long as the cooldown could be
-    // checked.  We use a generous TTL (7 days ≈ 100_800 ledgers at 6s/ledger)
-    // so a sender cannot bypass the cooldown simply by waiting for the entry
-    // to expire.
-    let ttl: u32 = 100_800;
+    let configured = match get_transfer_restriction(env) {
+        TransferRestriction::Cooldown(cooldown_ledgers) => cooldown_ledgers,
+        _ => 100_800,
+    };
+    let ttl: u32 = configured.max(100_800).min(MAX_ALLOWANCE_TTL);
     env.storage().temporary().set(&key, &ledger);
     env.storage().temporary().extend_ttl(&key, ttl, ttl);
 }

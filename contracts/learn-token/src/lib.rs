@@ -189,7 +189,7 @@ impl LearnToken {
                 // ledger so one user's transfer doesn't block all others.
                 if let Some(last_ledger) = storage::get_last_transfer_ledger(env, from) {
                     let current = env.ledger().sequence();
-                    if current < last_ledger + cooldown_ledgers {
+                    if current < last_ledger.saturating_add(cooldown_ledgers) {
                         // cooldown period still active (mapped to ContractPaused)
                         return Err(ContractError::ContractPaused);
                     }
@@ -1097,6 +1097,9 @@ impl LearnToken {
         if !storage::has_role(&env, &caller, &storage::AdminRole::Admin) {
             return Err(ContractError::NotAuthorized);
         }
+        if role == storage::AdminRole::Admin && caller != storage::get_admin(&env) {
+            return Err(ContractError::NotAuthorized);
+        }
         storage::add_admin(&env, &address, &role);
         events::role_granted(&env, &address, &role);
         Ok(())
@@ -1130,6 +1133,9 @@ impl LearnToken {
         Self::ensure_not_paused(&env)?;
         caller.require_auth();
         if !storage::has_role(&env, &caller, &storage::AdminRole::Admin) {
+            return Err(ContractError::NotAuthorized);
+        }
+        if admin_info.role == storage::AdminRole::Admin && caller != storage::get_admin(&env) {
             return Err(ContractError::NotAuthorized);
         }
 
@@ -1176,6 +1182,10 @@ impl LearnToken {
             return Err(ContractError::NotAuthorized); // distinct co-signer required
         }
 
+        let primary_admin = storage::get_admin(&env);
+        if caller != primary_admin && co_signer != primary_admin {
+            return Err(ContractError::NotAuthorized);
+        }
         if !storage::has_role(&env, &caller, &storage::AdminRole::Admin)
             || !storage::has_role(&env, &co_signer, &storage::AdminRole::Admin)
         {
@@ -1203,6 +1213,10 @@ impl LearnToken {
             return Err(ContractError::NotAuthorized); // distinct co-signer required
         }
 
+        let primary_admin = storage::get_admin(&env);
+        if caller != primary_admin && co_signer != primary_admin {
+            return Err(ContractError::NotAuthorized);
+        }
         if !storage::has_role(&env, &caller, &storage::AdminRole::Admin)
             || !storage::has_role(&env, &co_signer, &storage::AdminRole::Admin)
         {
@@ -1687,17 +1701,15 @@ impl LearnToken {
         Ok(())
     }
 
-    // ── Permit / Gasless Approvals (#224) ─────────────────────────────────
+    // ── Permit / Pre-Authorized Approvals (#224) ──────────────────────────
 
-    /// Allow a spender via an off-chain signature, without the owner paying gas.
+    /// Grant an allowance authenticated by `owner.require_auth()`.
     ///
-    /// Because Soroban's host does not expose secp256k1/ed25519 raw-signature
-    /// primitives, permit here authenticates via the standard Soroban auth
-    /// framework: the owner signs the transaction envelope off-chain (using
-    /// their Stellar keypair) and the host verifies the authorization before
-    /// this function body executes. The `nonce` parameter provides replay
-    /// protection: each successful permit increments the owner's nonce, so a
-    /// reused signature is rejected.
+    /// Note: This is not a gasless meta-transaction; `owner` must authorize
+    /// the Soroban invocation (e.g., via a pre-signed auth entry submitted by a
+    /// relayer or directly by `owner`). The `nonce` parameter provides
+    /// application-level replay protection for constructed auth payloads and is
+    /// incremented on each successful call.
     ///
     /// # Arguments
     /// * `owner` - Token owner (must authorize this invocation)
@@ -1979,8 +1991,11 @@ impl LearnToken {
             return Err(ContractError::AlreadyInitialized); // already voted
         }
 
+        // Use the admin-recorded snapshot at `proposal.snapshot_ledger` when present,
+        // otherwise fall back to the voter's current token balance so un-snapshotted
+        // holders are not silently disenfranchised (#707).
         let voting_power = storage::get_snapshot_balance(&env, &voter, proposal.snapshot_ledger)
-            .ok_or(ContractError::NotAuthorized)?; // no snapshot available at specified ledger
+            .unwrap_or_else(|| storage::get_balance(&env, &voter));
 
         if voting_power == 0 {
             return Err(ContractError::NotAuthorized); // no voting power
@@ -3716,6 +3731,129 @@ mod tests {
         assert!(updated_sched.exhausted);
     }
 
+    // ── get_vesting_claimed tests (#634) ──────────────────────────────────
+
+    #[test]
+    fn test_get_vesting_claimed_returns_zero_for_beneficiary_with_no_vesting() {
+        let env = Env::default();
+        let (_admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let beneficiary = Address::generate(&env);
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 0);
+    }
+
+    #[test]
+    fn test_get_vesting_claimed_returns_zero_before_any_claims() {
+        let env = Env::default();
+        let (_admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let beneficiary = Address::generate(&env);
+        env.mock_all_auths();
+        client.create_vesting(&beneficiary, &10_000, &1_000, &1_000);
+
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 0);
+    }
+
+    #[test]
+    fn test_get_vesting_claimed_returns_correct_amount_after_claiming() {
+        let env = Env::default();
+        let (_admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let beneficiary = Address::generate(&env);
+        env.mock_all_auths();
+        client.create_vesting(&beneficiary, &10_000, &1_000, &1_000);
+
+        env.ledger().with_mut(|li| li.timestamp = 1_500);
+        client.claim_vested(&beneficiary);
+
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 5_000);
+    }
+
+    #[test]
+    fn test_get_vesting_claimed_accumulates_across_multiple_claims() {
+        let env = Env::default();
+        let (_admin, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let beneficiary = Address::generate(&env);
+        env.mock_all_auths();
+        client.create_vesting(&beneficiary, &10_000, &1_000, &1_000);
+
+        env.ledger().with_mut(|li| li.timestamp = 1_500);
+        client.claim_vested(&beneficiary);
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 5_000);
+
+        env.ledger().with_mut(|li| li.timestamp = 2_000);
+        client.claim_vested(&beneficiary);
+        assert_eq!(client.get_vesting_claimed(&beneficiary), 10_000);
+    }
+
+    // ── allowance_spender_count tests (#635) ──────────────────────────────
+
+    #[test]
+    fn test_allowance_spender_count_returns_zero_for_owner_with_no_allowances() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+        assert_eq!(client.allowance_spender_count(&owner), 0);
+    }
+
+    #[test]
+    fn test_allowance_spender_count_returns_one_after_one_approve() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+        let spender = Address::generate(&env);
+        env.mock_all_auths();
+
+        client.approve(&owner, &spender, &100, &999999);
+        assert_eq!(client.allowance_spender_count(&owner), 1);
+    }
+
+    #[test]
+    fn test_allowance_spender_count_returns_two_after_two_approves_to_different_spenders() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+        let spender_1 = Address::generate(&env);
+        let spender_2 = Address::generate(&env);
+        env.mock_all_auths();
+
+        client.approve(&owner, &spender_1, &100, &999999);
+        client.approve(&owner, &spender_2, &200, &999999);
+        assert_eq!(client.allowance_spender_count(&owner), 2);
+    }
+
+    #[test]
+    fn test_allowance_spender_count_does_not_decrease_when_allowance_expires() {
+        let env = Env::default();
+        let (_, lt_contract_id, _) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_contract_id);
+
+        let owner = Address::generate(&env);
+        let spender = Address::generate(&env);
+        env.mock_all_auths();
+
+        let expiration_ledger = env.ledger().sequence() + 10;
+        client.approve(&owner, &spender, &100, &expiration_ledger);
+        assert_eq!(client.allowance_spender_count(&owner), 1);
+
+        // Advance past expiration without sweeping: the spender registry
+        // persists until cleanup_expired_allowances runs (#201).
+        env.ledger()
+            .with_mut(|li| li.sequence_number = expiration_ledger + 1);
+        assert_eq!(client.allowance_spender_count(&owner), 1);
+    }
+
     // ── Governance tests (#226) ──────────────────────────────────────────────
 
     fn seed_snapshot(
@@ -4334,6 +4472,25 @@ mod tests {
         assert_eq!(client.get_storage_size(), before + 1);
 
         client.remove_from_whitelist(&addr);
+        assert_eq!(client.get_storage_size(), before);
+    }
+
+    #[test]
+    fn test_storage_size_tracks_pending_admin_clear() {
+        let env = Env::default();
+        let (_admin, lt_id, _pt_id) = setup(&env);
+        let client = LearnTokenClient::new(&env, &lt_id);
+
+        env.mock_all_auths();
+        let new_admin = Address::generate(&env);
+        let before = client.get_storage_size();
+
+        client.transfer_admin(&new_admin);
+        assert_eq!(client.get_storage_size(), before + 1);
+        assert!(client.pending_admin().is_some());
+
+        client.cancel_admin_transfer();
+        assert!(client.pending_admin().is_none());
         assert_eq!(client.get_storage_size(), before);
     }
 
