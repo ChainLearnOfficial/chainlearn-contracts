@@ -204,6 +204,12 @@ impl ProgressTracker {
             panic!("total_quizzes must be greater than zero");
         }
 
+        // Quizzes are capped like modules (#751): the duplicate scans below are
+        // O(n^2), and the whole `Course` is read on every learner action.
+        if total_quizzes > chainlearn_shared::MAX_QUIZZES_PER_COURSE {
+            panic!("total_quizzes exceeds maximum quizzes per course");
+        }
+
         if module_ids.len() != total_modules {
             panic!("module_ids length must match total_modules");
         }
@@ -1090,6 +1096,9 @@ impl ProgressTracker {
     /// # Panics
     /// * If the learner is not enrolled in the course
     /// * If the course does not exist
+    ///
+    /// Cost is bounded: it reads one `QuizResult` per course quiz, and a
+    /// course has at most `MAX_QUIZZES_PER_COURSE` quizzes (#751).
     pub fn export_progress(env: Env, learner: Address, course_id: Symbol) -> ProgressExport {
         let progress: ProgressInfo = env
             .storage()
@@ -1701,6 +1710,7 @@ impl ProgressTracker {
     /// * If any prerequisite course does not exist
     /// * If a course is listed as its own prerequisite
     /// * If the list contains duplicates
+    /// * If the update would create a prerequisite cycle (#753)
     /// * If more than `MAX_PREREQUISITES_PER_COURSE` are supplied (#757); this
     ///   bounds the per-prerequisite storage reads in `enroll_checked`
     ///
@@ -1749,6 +1759,12 @@ impl ProgressTracker {
             }
         }
 
+        // Reject updates that would close a cycle (#753): a cycle makes every
+        // course on it permanently unenrollable.
+        if Self::reaches_course(&env, &prerequisites, &course_id) {
+            panic!("prerequisite cycle detected");
+        }
+
         course.prerequisites = prerequisites.clone();
         course.updated_at = env.ledger().timestamp();
         types::write_entry(
@@ -1758,6 +1774,34 @@ impl ProgressTracker {
         );
 
         events::prerequisites_set(&env, &course_id, prerequisites);
+    }
+
+    /// Whether `target` is reachable from `starts` by following stored
+    /// prerequisite edges (#753). Iterative DFS with a visited list, so the
+    /// walk is bounded by the number of courses reachable from `starts`
+    /// (each has at most `MAX_PREREQUISITES_PER_COURSE` edges).
+    fn reaches_course(env: &Env, starts: &Vec<Symbol>, target: &Symbol) -> bool {
+        let mut visited: Vec<Symbol> = Vec::new(env);
+        let mut stack: Vec<Symbol> = starts.clone();
+        while let Some(current) = stack.pop_back() {
+            if current == *target {
+                return true;
+            }
+            if visited.contains(&current) {
+                continue;
+            }
+            visited.push_back(current.clone());
+            let course: Option<Course> = env
+                .storage()
+                .persistent()
+                .get(&ProgressTrackerDataKey::Course(current));
+            if let Some(course) = course {
+                for next in course.prerequisites.iter() {
+                    stack.push_back(next);
+                }
+            }
+        }
+        false
     }
 
     /// Get the prerequisite courses for a course (#231).
@@ -2088,6 +2132,22 @@ impl ProgressTracker {
             .expect("not initialized");
         types::write_entry(&env, &ProgressTrackerDataKey::Admin, &pending.new_admin);
         types::remove_entry(&env, &ProgressTrackerDataKey::PendingAdmin);
+
+        // Hand over for real (#752): the outgoing admin's role entries (the
+        // `Admin` grant from `initialize` plus any Pauser/Minter grant) go with
+        // the key, so a compromised key keeps no residual power. Explicit
+        // grants to *other* addresses survive a transfer; the new admin
+        // manages them through the `Admin` key path in `has_role`.
+        for role in [
+            types::AdminRole::Admin,
+            types::AdminRole::Minter,
+            types::AdminRole::Pauser,
+        ] {
+            if types::has_explicit_role(&env, &previous_admin, &role) {
+                types::revoke_role(&env, &previous_admin, &role);
+                events::role_revoked(&env, &previous_admin, &role);
+            }
+        }
 
         events::admin_transfer_accepted(&env, &previous_admin, &pending.new_admin);
     }
@@ -6206,5 +6266,181 @@ mod tests {
             .try_retake_quiz_for(&learner, &learner, &course_id, &quiz_id, &95u32)
             .is_err());
         client.retake_quiz_for(&grader, &learner, &course_id, &quiz_id, &95u32);
+    }
+
+    // ── Issue #750: persistent entries keep their TTL alive ─────────────────
+
+    #[test]
+    fn test_write_entry_extends_course_and_progress_ttl() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+
+        let (course_ttl, progress_ttl) = env.as_contract(&contract_id, || {
+            (
+                env.storage()
+                    .persistent()
+                    .get_ttl(&ProgressTrackerDataKey::Course(course_id.clone())),
+                env.storage().persistent().get_ttl(&ProgressTrackerDataKey::Progress(
+                    learner.clone(),
+                    course_id.clone(),
+                )),
+            )
+        });
+        assert!(course_ttl >= chainlearn_shared::PERSISTENT_TTL_THRESHOLD);
+        assert!(progress_ttl >= chainlearn_shared::PERSISTENT_TTL_THRESHOLD);
+    }
+
+    // ── Issue #752: accept_admin revokes the outgoing admin's roles ─────────
+
+    #[test]
+    fn test_accept_admin_revokes_previous_admin_roles() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        let new_admin = Address::generate(&env);
+        let other_pauser = Address::generate(&env);
+        env.mock_all_auths();
+
+        client.grant_role(&admin, &other_pauser, &AdminRole::Pauser);
+        client.grant_role(&admin, &admin, &AdminRole::Pauser);
+        client.transfer_admin(&new_admin);
+        env.ledger().with_mut(|l| l.timestamp += 172_801);
+        client.accept_admin();
+
+        for role in [AdminRole::Admin, AdminRole::Minter, AdminRole::Pauser] {
+            assert!(!client.has_role(&admin, &role));
+            assert!(client.has_role(&new_admin, &role));
+        }
+        // The old admin can no longer pause, grant roles or upgrade.
+        assert!(client.try_pause(&admin).is_err());
+        assert!(client
+            .try_grant_role(&admin, &admin, &AdminRole::Admin)
+            .is_err());
+        assert!(client
+            .try_upgrade(&admin, &BytesN::from_array(&env, &[9u8; 32]))
+            .is_err());
+        // Grants to other addresses survive the handover; the new admin can pause.
+        assert!(client.has_role(&other_pauser, &AdminRole::Pauser));
+        client.pause(&new_admin);
+    }
+
+    // ── Issue #751: quizzes are capped like modules ─────────────────────────
+
+    #[test]
+    fn test_create_course_quiz_cap_boundary() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let cap = chainlearn_shared::MAX_QUIZZES_PER_COURSE;
+
+        let mut modules = Vec::new(&env);
+        modules.push_back(Symbol::new(&env, "m1"));
+        let mut quizzes = Vec::new(&env);
+        for i in 0..=cap {
+            quizzes.push_back(Symbol::new(&env, QUIZ_NAMES[i as usize]));
+        }
+
+        // One over the cap is rejected.
+        assert!(client
+            .try_create_course(&Symbol::new(&env, "big"), &1, &(cap + 1), &modules, &quizzes)
+            .is_err());
+
+        // Exactly at the cap succeeds.
+        let mut at_cap = Vec::new(&env);
+        for i in 0..cap {
+            at_cap.push_back(Symbol::new(&env, QUIZ_NAMES[i as usize]));
+        }
+        client.create_course(&Symbol::new(&env, "ok"), &1, &cap, &modules, &at_cap);
+        assert_eq!(client.get_course(&Symbol::new(&env, "ok")).total_quizzes, cap);
+    }
+
+    const QUIZ_NAMES: [&str; 65] = [
+        "q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9", "q10", "q11", "q12", "q13",
+        "q14", "q15", "q16", "q17", "q18", "q19", "q20", "q21", "q22", "q23", "q24", "q25", "q26",
+        "q27", "q28", "q29", "q30", "q31", "q32", "q33", "q34", "q35", "q36", "q37", "q38", "q39",
+        "q40", "q41", "q42", "q43", "q44", "q45", "q46", "q47", "q48", "q49", "q50", "q51", "q52",
+        "q53", "q54", "q55", "q56", "q57", "q58", "q59", "q60", "q61", "q62", "q63", "q64",
+    ];
+
+    // ── Issue #753: prerequisites form an acyclic graph ─────────────────────
+
+    fn prereqs(env: &Env, ids: &[Symbol]) -> Vec<Symbol> {
+        let mut v = Vec::new(env);
+        for id in ids {
+            v.push_back(id.clone());
+        }
+        v
+    }
+
+    #[test]
+    fn test_set_prerequisites_rejects_two_node_cycle_both_orders() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let ids = make_courses(&env, &client, 2);
+        let (a, b) = (ids.get(0).unwrap(), ids.get(1).unwrap());
+
+        client.set_prerequisites(&a, &prereqs(&env, &[b.clone()]));
+        assert!(client
+            .try_set_prerequisites(&b, &prereqs(&env, &[a.clone()]))
+            .is_err());
+        assert_eq!(client.get_prerequisites(&b).len(), 0);
+
+        // Reverse ordering is rejected too.
+        client.set_prerequisites(&a, &Vec::new(&env));
+        client.set_prerequisites(&b, &prereqs(&env, &[a.clone()]));
+        assert!(client
+            .try_set_prerequisites(&a, &prereqs(&env, &[b.clone()]))
+            .is_err());
+    }
+
+    #[test]
+    fn test_set_prerequisites_rejects_three_node_cycle() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let ids = make_courses(&env, &client, 3);
+        let (a, b, c) = (ids.get(0).unwrap(), ids.get(1).unwrap(), ids.get(2).unwrap());
+
+        client.set_prerequisites(&a, &prereqs(&env, &[b.clone()]));
+        client.set_prerequisites(&b, &prereqs(&env, &[c.clone()]));
+        // c -> a would close a -> b -> c -> a.
+        assert!(client
+            .try_set_prerequisites(&c, &prereqs(&env, &[a.clone()]))
+            .is_err());
+        assert_eq!(client.get_prerequisites(&c).len(), 0);
+    }
+
+    #[test]
+    fn test_set_prerequisites_accepts_diamond_graph() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let ids = make_courses(&env, &client, 4);
+        let (a, b, c, d) = (
+            ids.get(0).unwrap(),
+            ids.get(1).unwrap(),
+            ids.get(2).unwrap(),
+            ids.get(3).unwrap(),
+        );
+
+        // d requires b and c, which both require a: shared ancestor, no cycle.
+        client.set_prerequisites(&b, &prereqs(&env, &[a.clone()]));
+        client.set_prerequisites(&c, &prereqs(&env, &[a.clone()]));
+        client.set_prerequisites(&d, &prereqs(&env, &[b.clone(), c.clone()]));
+        assert_eq!(client.get_prerequisites(&d).len(), 2);
+
+        // Re-pointing an existing DAG edge still works.
+        client.set_prerequisites(&d, &prereqs(&env, &[c.clone()]));
+        assert_eq!(client.get_prerequisites(&d).len(), 1);
     }
 }

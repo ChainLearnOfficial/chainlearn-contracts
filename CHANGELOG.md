@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - learn-token and credential-nft now return distinct `ContractError` variants for pause, restriction, allowance, governance, admin-transfer, and mint failures that previously reused unrelated variants (#726, #743). New variants are appended at the end of each enum, so existing discriminants are unchanged, but integrations matching on the old values (for example `AlreadyInitialized` from pause/unpause, `NotFound` from mint eligibility checks, or `NotAuthorized` from zero-address checks) must be updated.
 
 ### Changed
+- progress-tracker `set_prerequisites` rejects updates that would create a prerequisite cycle, so no course can become permanently unenrollable (#753)
+- progress-tracker `accept_admin` revokes the outgoing admin's `Admin`, `Minter` and `Pauser` role entries and emits `role_revoked` for each; role grants to other addresses survive a transfer (#752)
+- progress-tracker `create_course` rejects more than `MAX_QUIZZES_PER_COURSE` (64) quizzes; `export_progress` is bounded by the same cap (#751)
+- progress-tracker `write_entry` extends every persistent entry's TTL to `PERSISTENT_TTL_EXTEND_TO` once it drops below `PERSISTENT_TTL_THRESHOLD`, so learner and course state is no longer archived while in use (#750)
+
 - progress-tracker `Course.content_hash` is now `Option<Bytes>` (1-128 bytes, `MAX_CONTENT_HASH_LEN`) instead of a 32-character `Symbol`, so a 32-byte digest, a CID or a hex SHA-256 fits. `None` replaces the `"none"` sentinel, so no hash value collides with "unset". `set_course_content_hash`, `get_course_content_hash`, `enroll_checked` and the `content_hash_set` event change accordingly. Existing courses must have their hash re-set after the upgrade (#756)
 - progress-tracker `set_prerequisites` and `set_course_tags` reject more than `MAX_PREREQUISITES_PER_COURSE` / `MAX_TAGS_PER_COURSE` (16 each) entries, bounding enrollment cost and tag-index writes (#757)
 - progress-tracker admin entry points share one predicate: the primary admin key. `upgrade`, `grant_role` and `revoke_role` no longer accept a delegated `AdminRole::Admin` holder; delegated roles keep `pause`/`unpause` (Pauser or Admin) and grading (Minter or Admin). The role to capability matrix is documented on the contract (#754)
