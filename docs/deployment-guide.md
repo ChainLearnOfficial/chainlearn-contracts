@@ -71,66 +71,75 @@ After initialization, verify the deployment:
  
 ## Deployment JSON Format
 
-Each deployment writes a deployments-<network>.json file at the repository root. The
-file is a map of contract names to deployment records.
+Each deployment writes a deployments-<network>.json file at the repository root.
+`scripts/deploy.sh` writes top-level `network`/`deployed_at` plus a `contracts`
+map of names to bare contract IDs. Every consumer script reads that map via
+`jq -r '.contracts.<name>'` (`initialize.sh`, `monitor.sh`, `verify.sh`,
+`upgrade.sh`, `transfer-admin.sh`).
 
-A record has this shape:
+A file has this shape:
 
 ~~~json
 {
-  "learn-token": {
-    "contract_id": "C...",
-    "wasm_hash": "hex-encoded hash",
-    "network": "testnet",
-    "deployed_at": "2026-10-22T12:00:00Z"
+  "network": "testnet",
+  "deployed_at": "2026-10-22T12:00:00Z",
+  "contracts": {
+    "learn_token": "C...",
+    "credential_nft": "C...",
+    "progress_tracker": "C..."
   }
 }
 ~~~
 
 ### Fields
 
-- contract_id: the Stellar contract address beginning with C.
-- wasm_hash: the hash of the WASM artifact used for the deployment.
 - network: the target network name, such as testnet or mainnet.
 - deployed_at: the UTC timestamp recorded after deployment.
-- The contract name is the JSON property name and must match the name used by
-  the deployment and initialization scripts.
+- contracts.learn_token / contracts.credential_nft / contracts.progress_tracker:
+  the Stellar contract addresses beginning with C. Keys use underscores
+  (`learn_token`), not hyphens.
 
 The exact set of contract names can grow as new protocol modules are added, but
-each record should retain the same fields so scripts can resolve addresses and
-verify artifacts consistently.
+keep each value a bare contract ID string so the scripts can resolve addresses
+consistently.
 
 ## Upgrade History
 
-When a contract is upgraded, preserve the current record and append an upgrades
-array:
+When a contract is upgraded, `scripts/upgrade.sh` appends an entry to a
+top-level `upgrades` array (it creates the array if missing):
 
 ~~~json
 {
-  "progress-tracker": {
-    "contract_id": "C...",
-    "wasm_hash": "new-hash",
-    "network": "testnet",
-    "deployed_at": "2026-10-22T12:00:00Z",
-    "upgrades": [
-      {
-        "wasm_hash": "previous-hash",
-        "upgraded_at": "2026-10-01T12:00:00Z"
-      }
-    ]
-  }
+  "network": "testnet",
+  "deployed_at": "2026-10-22T12:00:00Z",
+  "contracts": {
+    "learn_token": "C...",
+    "credential_nft": "C...",
+    "progress_tracker": "C..."
+  },
+  "upgrades": [
+    {
+      "timestamp": "2026-11-01T12:00:00Z",
+      "filter": "all",
+      "learn_token_hash": "new-hash",
+      "credential_nft_hash": "new-hash",
+      "progress_tracker_hash": "new-hash"
+    }
+  ]
 }
 ~~~
 
-Newest deployment metadata remains at the top level. Each history entry records
-the previous artifact hash and the UTC time at which that version was replaced.
+Each history entry records the UTC timestamp, the `upgrade.sh` filter used
+(`all`, `learn-token`, `credential-nft`, or `progress-tracker`), and the
+installed WASM hash for each contract (empty string when that contract was
+filtered out). Newest entries are appended at the end of the array.
 
 ## Recovery From a Corrupted File
 
 1. Stop deployment and initialization commands before editing the file.
 2. Copy the damaged file to a separate backup for incident review.
-3. Validate that the file is valid JSON and that every contract_id has the
-   expected C... format.
+3. Validate that the file is valid JSON and that every value under `contracts`
+   has the expected C... format.
 4. Recover the last known-good file from version control or the deployment
    artifact archive.
 5. Compare every contract address and WASM hash against on-chain verification
@@ -145,21 +154,23 @@ upgrades and to prevent a later deployment from being mistaken for the original.
 
 ## Manual Creation
 
-To create a deployment file manually, create an empty JSON object and add one
-verified record per contract:
+To create a deployment file manually, write the same schema `deploy.sh`
+produces so the consumer scripts can read it:
 
 ~~~json
 {
-  "learn-token": {
-    "contract_id": "C...",
-    "wasm_hash": "verified-artifact-hash",
-    "network": "testnet",
-    "deployed_at": "2026-10-22T12:00:00Z"
+  "network": "testnet",
+  "deployed_at": "2026-10-22T12:00:00Z",
+  "contracts": {
+    "learn_token": "C...",
+    "credential_nft": "C...",
+    "progress_tracker": "C..."
   }
 }
 ~~~
 
-Use the exact contract IDs and artifact hashes returned by the deployment
-commands. Keep the file name aligned with the network: for example,
+Use the exact contract IDs returned by the deployment commands. Keys under
+`contracts` must be `learn_token`, `credential_nft`, and `progress_tracker`.
+Keep the file name aligned with the network: for example,
 deployments-testnet.json and deployments-mainnet.json. Never commit secret
 keys, signing material, or full transaction envelopes to the deployment file.

@@ -143,14 +143,14 @@ for field in "$LEARN_TOKEN_ID" "$CREDENTIAL_NFT_ID" "$PROGRESS_TRACKER_ID"; do
     fi
 done
 
-CALLER_ADDRESS=$(soroban config identity address default 2>/dev/null || true)
-if [ -z "$CALLER_ADDRESS" ]; then
-    CALLER_ADDRESS=$(soroban contract invoke \
-        --id "$LEARN_TOKEN_ID" \
-        --rpc-url "$RPC_URL" \
-        --network-passphrase "$NETWORK_PASSPHRASE" \
-        -- \
-        admin 2>/dev/null | tr -d '"' || true)
+# Derive the caller from the signing key so --caller always matches --source.
+# A local 'default' identity may be a different account (#767).
+CALLER_ADDRESS=$(soroban keys address "$STELLAR_SECRET_KEY" 2>&1 | tr -d '"') || true
+if [[ ! "$CALLER_ADDRESS" =~ ^G[A-Z0-9]{55}$ ]]; then
+    echo "Error: Failed to derive caller address from STELLAR_SECRET_KEY."
+    echo "Output: ${CALLER_ADDRESS:-<empty>}"
+    echo "Ensure STELLAR_SECRET_KEY is a valid Stellar secret key (starts with S)."
+    exit 1
 fi
 
 echo "=== ChainLearn Contract Upgrade ==="
@@ -224,14 +224,28 @@ upgrade_contract() {
         upgrade_version 2>/dev/null || echo "0")
     echo "    Current version: $current_version"
 
-    soroban contract invoke \
-        --id "$contract_id" \
-        --source "$STELLAR_SECRET_KEY" \
-        --rpc-url "$RPC_URL" \
-        --network-passphrase "$NETWORK_PASSPHRASE" \
-        -- \
-        upgrade \
-        --new_wasm_hash "$wasm_hash"
+    # credential-nft and progress-tracker require the authorizing admin as
+    # --caller; learn-token's upgrade takes only new_wasm_hash (#766).
+    if [ "$label" = "learn-token" ]; then
+        soroban contract invoke \
+            --id "$contract_id" \
+            --source "$STELLAR_SECRET_KEY" \
+            --rpc-url "$RPC_URL" \
+            --network-passphrase "$NETWORK_PASSPHRASE" \
+            -- \
+            upgrade \
+            --new_wasm_hash "$wasm_hash"
+    else
+        soroban contract invoke \
+            --id "$contract_id" \
+            --source "$STELLAR_SECRET_KEY" \
+            --rpc-url "$RPC_URL" \
+            --network-passphrase "$NETWORK_PASSPHRASE" \
+            -- \
+            upgrade \
+            --caller "${CALLER_ADDRESS}" \
+            --new_wasm_hash "$wasm_hash"
+    fi
 
     # Verify the upgrade landed
     local new_version

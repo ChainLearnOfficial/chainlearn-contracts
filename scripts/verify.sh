@@ -80,12 +80,16 @@ verify_contract() {
 
     echo "Verifying $label ($contract_id)..."
 
-    # Fetch deployed WASM
-    soroban contract fetch \
+    # Fetch deployed WASM; surface the CLI error on failure (#768)
+    if ! soroban contract fetch \
         --id "$contract_id" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
-        --out-file "$fetched_wasm" > /dev/null 2>&1
+        --out-file "$fetched_wasm" > /dev/null; then
+        echo "Error: Failed to fetch WASM for $label."
+        MISMATCH_FOUND=1
+        return
+    fi
 
     if [ ! -f "$fetched_wasm" ]; then
         echo "Error: Failed to fetch WASM for $label."

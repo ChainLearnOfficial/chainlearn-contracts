@@ -62,6 +62,9 @@ fi
 echo "RPC reachable."
 echo ""
 
+# stderr is left attached so invoke failures are visible; callers use
+# `|| true` so a failed read reaches HEALTHY=false instead of aborting
+# under `set -e` (#768).
 read_contract_value() {
     local contract_id="$1"
     local function_name="$2"
@@ -70,7 +73,7 @@ read_contract_value() {
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
-        "$function_name" 2>/dev/null | tr -d '"'
+        "$function_name" | tr -d '"'
 }
 
 HEALTHY=true
@@ -82,7 +85,7 @@ check_health() {
     echo "Checking $label ($contract_id)..."
 
     local initialized
-    initialized=$(read_contract_value "$contract_id" "is_initialized")
+    initialized=$(read_contract_value "$contract_id" "is_initialized") || true
     if [ "$initialized" != "true" ]; then
         echo "  [ERROR] Not initialized!"
         HEALTHY=false
@@ -91,7 +94,7 @@ check_health() {
     fi
 
     local admin
-    admin=$(read_contract_value "$contract_id" "admin")
+    admin=$(read_contract_value "$contract_id" "admin") || true
     if [ -z "$admin" ]; then
         echo "  [ERROR] Admin not set or unreachable!"
         HEALTHY=false
@@ -101,7 +104,7 @@ check_health() {
 
     # Pause state check (#605)
     local paused
-    paused=$(read_contract_value "$contract_id" "is_paused")
+    paused=$(read_contract_value "$contract_id" "is_paused") || true
     if [ "$paused" = "true" ]; then
         echo "  [WARN] Pause state: PAUSED (contract operations are paused)"
     elif [ "$paused" = "false" ]; then
@@ -114,7 +117,7 @@ check_health() {
 
     # Admin transfer pending check (#605)
     local pending
-    pending=$(read_contract_value "$contract_id" "pending_admin")
+    pending=$(read_contract_value "$contract_id" "pending_admin") || true
     if [ -n "$pending" ] && [ "$pending" != "null" ] && [ "$pending" != "None" ] && [ "$pending" != "()" ] && [ "$pending" != "void" ]; then
         echo "  [WARN] Pending admin transfer detected: $pending"
     else
@@ -130,7 +133,7 @@ echo ""
 
 echo "=== Verifying Cross-Contract Wiring ==="
 # Verify learn-token points to progress-tracker (#605)
-LT_TRACKER=$(read_contract_value "$LEARN_TOKEN_ID" "progress_tracker")
+LT_TRACKER=$(read_contract_value "$LEARN_TOKEN_ID" "progress_tracker") || true
 if [ "$LT_TRACKER" = "$PROGRESS_TRACKER_ID" ]; then
     echo "  [OK] learn-token wired to progress-tracker ($PROGRESS_TRACKER_ID)"
 elif [ -z "$LT_TRACKER" ]; then
@@ -142,7 +145,7 @@ else
 fi
 
 # Verify credential-nft points to progress-tracker (#605)
-NFT_TRACKER=$(read_contract_value "$CREDENTIAL_NFT_ID" "progress_tracker")
+NFT_TRACKER=$(read_contract_value "$CREDENTIAL_NFT_ID" "progress_tracker") || true
 if [ "$NFT_TRACKER" = "$PROGRESS_TRACKER_ID" ]; then
     echo "  [OK] credential-nft wired to progress-tracker ($PROGRESS_TRACKER_ID)"
 elif [ -z "$NFT_TRACKER" ]; then
@@ -157,7 +160,7 @@ echo ""
 echo "=== Contract Specific Metrics ==="
 # 1. learn-token metrics
 echo "learn-token metrics:"
-TOTAL_SUPPLY=$(read_contract_value "$LEARN_TOKEN_ID" "total_supply")
+TOTAL_SUPPLY=$(read_contract_value "$LEARN_TOKEN_ID" "total_supply") || true
 if [ -z "$TOTAL_SUPPLY" ]; then
     echo "  [ERROR] learn-token total_supply is unreachable!"
     HEALTHY=false
@@ -165,14 +168,14 @@ else
     echo "  [OK] total_supply: $TOTAL_SUPPLY"
 fi
 
-ADMIN_ADDR=$(read_contract_value "$LEARN_TOKEN_ID" "admin")
+ADMIN_ADDR=$(read_contract_value "$LEARN_TOKEN_ID" "admin") || true
 if [ -n "$ADMIN_ADDR" ]; then
     ADMIN_BALANCE=$(soroban contract invoke \
         --id "$LEARN_TOKEN_ID" \
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
-        balance --id "$ADMIN_ADDR" 2>/dev/null | tr -d '"')
+        balance --id "$ADMIN_ADDR" | tr -d '"') || true
     
     if [ -z "$ADMIN_BALANCE" ]; then
         echo "  [ERROR] admin balance is unreachable!"
@@ -184,11 +187,11 @@ fi
 
 # 2. credential-nft metrics (#605)
 echo "credential-nft metrics:"
-TOTAL_CREDS=$(read_contract_value "$CREDENTIAL_NFT_ID" "get_total_credentials_count")
+TOTAL_CREDS=$(read_contract_value "$CREDENTIAL_NFT_ID" "get_total_credentials_count") || true
 if [ -n "$TOTAL_CREDS" ] && [ "$TOTAL_CREDS" != "null" ]; then
     echo "  [OK] total credentials: $TOTAL_CREDS"
 else
-    TOTAL_CREDS=$(read_contract_value "$CREDENTIAL_NFT_ID" "total_credentials")
+    TOTAL_CREDS=$(read_contract_value "$CREDENTIAL_NFT_ID" "total_credentials") || true
     if [ -n "$TOTAL_CREDS" ] && [ "$TOTAL_CREDS" != "null" ]; then
         echo "  [OK] total credentials: $TOTAL_CREDS"
     else
@@ -196,9 +199,9 @@ else
     fi
 fi
 
-REVOCATION_COUNT=$(read_contract_value "$CREDENTIAL_NFT_ID" "revocation_count")
+REVOCATION_COUNT=$(read_contract_value "$CREDENTIAL_NFT_ID" "revocation_count") || true
 if [ -z "$REVOCATION_COUNT" ]; then
-    REVOCATION_COUNT=$(read_contract_value "$CREDENTIAL_NFT_ID" "get_revocation_count")
+    REVOCATION_COUNT=$(read_contract_value "$CREDENTIAL_NFT_ID" "get_revocation_count") || true
 fi
 if [ -n "$REVOCATION_COUNT" ] && [ "$REVOCATION_COUNT" != "null" ]; then
     echo "  [OK] revocation count: $REVOCATION_COUNT"
@@ -208,15 +211,15 @@ fi
 
 # 3. progress-tracker metrics (#605)
 echo "progress-tracker metrics:"
-COURSE_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_course_count")
+COURSE_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_course_count") || true
 if [ -z "$COURSE_COUNT" ]; then
-    COURSE_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "course_count")
+    COURSE_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "course_count") || true
 fi
 if [ -n "$COURSE_COUNT" ] && [ "$COURSE_COUNT" != "null" ]; then
     echo "  [OK] course count: $COURSE_COUNT"
 else
     # Check storage size proxy
-    STORAGE_SIZE=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_storage_size")
+    STORAGE_SIZE=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_storage_size") || true
     if [ -n "$STORAGE_SIZE" ]; then
         echo "  [OK] course/storage entries: $STORAGE_SIZE"
     else
@@ -224,9 +227,9 @@ else
     fi
 fi
 
-ENROLLMENT_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_enrollment_count")
+ENROLLMENT_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_enrollment_count") || true
 if [ -z "$ENROLLMENT_COUNT" ]; then
-    ENROLLMENT_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "enrollment_count")
+    ENROLLMENT_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "enrollment_count") || true
 fi
 if [ -n "$ENROLLMENT_COUNT" ] && [ "$ENROLLMENT_COUNT" != "null" ]; then
     echo "  [OK] enrollment count: $ENROLLMENT_COUNT"

@@ -66,12 +66,15 @@ for field in "$LEARN_TOKEN_ID" "$CREDENTIAL_NFT_ID" "$PROGRESS_TRACKER_ID"; do
     fi
 done
 
-ADMIN_ADDRESS=$(soroban config identity address default 2>&1) || {
-    echo "Error: Failed to resolve default identity."
-    echo "Ensure 'soroban keys list' shows a default identity, or set STELLAR_SECRET_KEY."
-    echo "Output: $ADMIN_ADDRESS"
+# Derive admin from the signing key so --admin always matches --source.
+# A local 'default' identity may be a different account (#767).
+ADMIN_ADDRESS=$(soroban keys address "$STELLAR_SECRET_KEY" 2>&1 | tr -d '"') || true
+if [[ ! "$ADMIN_ADDRESS" =~ ^G[A-Z0-9]{55}$ ]]; then
+    echo "Error: Failed to derive the admin address from STELLAR_SECRET_KEY."
+    echo "Output: ${ADMIN_ADDRESS:-<empty>}"
+    echo "Ensure STELLAR_SECRET_KEY is a valid Stellar secret key (starts with S)."
     exit 1
-}
+fi
 
 echo "=== ChainLearn Contract Initialization ==="
 echo "Network:           $NETWORK"
@@ -87,7 +90,9 @@ echo "RPC reachable."
 echo ""
 
 # Invoke a read-only contract function and echo its result, stripping the
-# quotes the CLI wraps around address returns.
+# quotes the CLI wraps around address returns. stderr is left attached so
+# invoke failures are visible; callers use `|| true` so a failed read reaches
+# the error branches instead of aborting under `set -e` (#768).
 read_contract_value() {
     local contract_id="$1"
     local function_name="$2"
@@ -97,7 +102,7 @@ read_contract_value() {
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
-        "$function_name" 2>/dev/null | tr -d '"'
+        "$function_name" | tr -d '"'
 }
 
 # Confirm a contract stored the progress-tracker address it was initialized
@@ -107,7 +112,7 @@ assert_progress_tracker_wired() {
     local label="$1"
     local contract_id="$2"
     local stored
-    stored=$(read_contract_value "$contract_id" "progress_tracker")
+    stored=$(read_contract_value "$contract_id" "progress_tracker") || true
 
     if [ "$stored" != "$PROGRESS_TRACKER_ID" ]; then
         echo "Error: $label is not wired to the progress-tracker."
@@ -136,7 +141,7 @@ echo "  progress-tracker initialized with admin: $ADMIN_ADDRESS"
 
 # The two dependent contracts are only wired up once the tracker answers, so a
 # failed tracker initialization stops the run instead of cascading.
-TRACKER_ADMIN=$(read_contract_value "$PROGRESS_TRACKER_ID" "admin")
+TRACKER_ADMIN=$(read_contract_value "$PROGRESS_TRACKER_ID" "admin") || true
 if [ "$TRACKER_ADMIN" != "$ADMIN_ADDRESS" ]; then
     echo "Error: progress-tracker did not initialize."
     echo "  expected admin: $ADMIN_ADDRESS"
