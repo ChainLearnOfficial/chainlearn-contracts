@@ -4,7 +4,7 @@ use credential_nft::{CredentialNft, CredentialNftClient};
 use learn_token::{AdminRole, LearnTokenClient};
 use progress_tracker::{ProgressTracker, ProgressTrackerClient};
 use soroban_sdk::{
-    testutils::Address as _, Address, Env, String as SorobanString, Symbol, BytesN, Vec,
+    testutils::Address as _, Address, BytesN, Env, String as SorobanString, Symbol, Vec,
 };
 
 fn setup_env(env: &Env) -> (Address, LearnTokenClient<'static>) {
@@ -12,7 +12,7 @@ fn setup_env(env: &Env) -> (Address, LearnTokenClient<'static>) {
     let pt_contract_id = env.register_contract(None, ProgressTracker);
     let contract_id = env.register_contract(None, learn_token::LearnToken);
     let client = LearnTokenClient::new(env, &contract_id);
-    
+
     client.initialize(
         &admin,
         &SorobanString::from_str(env, "ChainLearn"),
@@ -37,11 +37,11 @@ fn setup_credential_nft(env: &Env) -> (Address, Address, CredentialNftClient<'st
     let tracker_id = env.register_contract(None, ProgressTracker);
     let tracker_client = ProgressTrackerClient::new(env, &tracker_id);
     tracker_client.initialize(&admin);
-    
+
     let contract_id = env.register_contract(None, CredentialNft);
     let client = CredentialNftClient::new(env, &contract_id);
     client.initialize(&admin, &tracker_id);
-    
+
     (admin, contract_id, client)
 }
 
@@ -250,7 +250,10 @@ fn test_unauthorized_set_course_content_hash() {
     // Now test set_course_content_hash WITHOUT admin auth
     env.set_auths(&[]);
     env.mock_auths(&[]);
-    client.set_course_content_hash(&course_id, &Symbol::new(&env, "hash1"));
+    client.set_course_content_hash(
+        &course_id,
+        &Some(soroban_sdk::Bytes::from_slice(&env, b"hash1")),
+    );
 }
 
 #[test]
@@ -331,7 +334,7 @@ fn test_unauthorized_mint_credential() {
     let learner = Address::generate(&env);
     let course_id = Symbol::new(&env, "rust_101");
     let metadata_uri = Symbol::new(&env, "ipfs_Qm123");
-    
+
     // First set up a course and complete it with admin auth
     let (_pt_admin, _pt_contract_id, pt_client) = setup_progress_tracker(&env);
     env.mock_all_auths();
@@ -345,7 +348,7 @@ fn test_unauthorized_mint_credential() {
     pt_client.complete_module(&learner, &course_id, &Symbol::new(&env, "mod_1"));
     pt_client.complete_module(&learner, &course_id, &Symbol::new(&env, "mod_2"));
     pt_client.submit_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1"), &85);
-    
+
     // Now try to mint WITHOUT admin authorization (no mock_all_auths)
     // The credential-nft mint_credential requires BOTH admin and learner auth
     let nobody = Address::generate(&env);
@@ -357,12 +360,12 @@ fn test_unauthorized_mint_credential() {
 fn test_unauthorized_revoke_credential() {
     let env = Env::default();
     let (_admin, _contract_id, client) = setup_credential_nft(&env);
-    
+
     // First mint a credential with the real admin (using mock_all_auths for setup)
     let learner = Address::generate(&env);
     let course_id = Symbol::new(&env, "rust_101");
     let metadata_uri = Symbol::new(&env, "ipfs_Qm123");
-    
+
     let (_pt_admin, _pt_contract_id, pt_client) = setup_progress_tracker(&env);
     env.mock_all_auths();
     let mut module_ids = Vec::new(&env);
@@ -375,9 +378,9 @@ fn test_unauthorized_revoke_credential() {
     pt_client.complete_module(&learner, &course_id, &Symbol::new(&env, "mod_1"));
     pt_client.complete_module(&learner, &course_id, &Symbol::new(&env, "mod_2"));
     pt_client.submit_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1"), &85);
-    
+
     let cred_id = client.mint_credential(&_admin, &learner, &course_id, &85, &metadata_uri);
-    
+
     // Now try to revoke WITHOUT admin authorization (no mock_all_auths)
     client.revoke_credential(&cred_id);
 }
@@ -387,12 +390,12 @@ fn test_unauthorized_revoke_credential() {
 fn test_unauthorized_renew_credential() {
     let env = Env::default();
     let (_admin, _contract_id, client) = setup_credential_nft(&env);
-    
+
     // First mint a credential with the real admin (using mock_all_auths for setup)
     let learner = Address::generate(&env);
     let course_id = Symbol::new(&env, "rust_101");
     let metadata_uri = Symbol::new(&env, "ipfs_Qm123");
-    
+
     let (_pt_admin, _pt_contract_id, pt_client) = setup_progress_tracker(&env);
     env.mock_all_auths();
     let mut module_ids = Vec::new(&env);
@@ -405,9 +408,9 @@ fn test_unauthorized_renew_credential() {
     pt_client.complete_module(&learner, &course_id, &Symbol::new(&env, "mod_1"));
     pt_client.complete_module(&learner, &course_id, &Symbol::new(&env, "mod_2"));
     pt_client.submit_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1"), &85);
-    
+
     let cred_id = client.mint_credential(&_admin, &learner, &course_id, &85, &metadata_uri);
-    
+
     // Now try to renew WITHOUT admin authorization (no mock_all_auths)
     client.renew_credential(&cred_id, &1000);
 }
@@ -417,12 +420,12 @@ fn test_unauthorized_renew_credential() {
 fn test_unauthorized_set_credential_display() {
     let env = Env::default();
     let (_admin, _contract_id, client) = setup_credential_nft(&env);
-    
+
     // First mint a credential with the real admin (using mock_all_auths for setup)
     let learner = Address::generate(&env);
     let course_id = Symbol::new(&env, "rust_101");
     let metadata_uri = Symbol::new(&env, "ipfs_Qm123");
-    
+
     let (_pt_admin, _pt_contract_id, pt_client) = setup_progress_tracker(&env);
     env.mock_all_auths();
     let mut module_ids = Vec::new(&env);
@@ -435,9 +438,9 @@ fn test_unauthorized_set_credential_display() {
     pt_client.complete_module(&learner, &course_id, &Symbol::new(&env, "mod_1"));
     pt_client.complete_module(&learner, &course_id, &Symbol::new(&env, "mod_2"));
     pt_client.submit_quiz_score(&learner, &course_id, &Symbol::new(&env, "quiz_1"), &85);
-    
+
     let cred_id = client.mint_credential(&_admin, &learner, &course_id, &85, &metadata_uri);
-    
+
     // Now try to set display WITHOUT admin authorization (no mock_all_auths)
     client.set_credential_display(&cred_id, &None, &None, &None);
 }
