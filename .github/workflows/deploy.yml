@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   # Must stay in sync with the pinned install commands in CONTRIBUTING.md and
@@ -26,6 +26,10 @@ jobs:
     # Protected GitHub environment holding the deploy secrets and (optionally)
     # required reviewers; see docs/deployment-guide.md.
     environment: testnet
+    # Release-asset upload only; everything else stays at the workflow's
+    # read-only default.
+    permissions:
+      contents: write
     env:
       NETWORK: testnet
     steps:
@@ -129,7 +133,7 @@ jobs:
       # so the on-chain contract IDs stay recoverable even if verification or
       # initialization fails afterwards.
       - name: Upload deployment record artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
         with:
           name: deployments-${{ env.NETWORK }}
           path: deployments-${{ env.NETWORK }}.json
@@ -203,6 +207,6 @@ jobs:
       # initialized deployment. Creates the release for the tag if it does not
       # already exist.
       - name: Attach deployment record to release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@6da8fa9354ddfdc4aeace5fc48d7f679b5214090 # v2.4.1
         with:
           files: deployments-${{ env.NETWORK }}.json
