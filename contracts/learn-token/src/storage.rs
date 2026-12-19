@@ -75,6 +75,8 @@ pub enum TokenDataKey {
     /// before it can be accepted (#241). Defaults to
     /// `DEFAULT_ADMIN_TRANSFER_DELAY_SECONDS` until overridden.
     AdminTransferDelay,
+    /// Unclaimed tokens still owed by live vesting schedules (#729).
+    VestingReserved,
 }
 
 #[contracttype]
@@ -470,7 +472,8 @@ pub fn get_allowance(env: &Env, owner: &Address, spender: &Address) -> i128 {
         .get::<TokenDataKey, AllowanceData>(&data_key)
     {
         Some(data) => {
-            if env.ledger().sequence() > data.expiration_ledger {
+            // Expiration is exclusive: at `expiration_ledger` the allowance is expired (#730).
+            if env.ledger().sequence() >= data.expiration_ledger {
                 env.storage().temporary().remove(&data_key);
                 0
             } else {
@@ -494,7 +497,8 @@ pub fn get_allowance_readonly(env: &Env, owner: &Address, spender: &Address) -> 
         .get::<TokenDataKey, AllowanceData>(&data_key)
     {
         Some(data) => {
-            if env.ledger().sequence() > data.expiration_ledger {
+            // Expiration is exclusive: at `expiration_ledger` the allowance is expired (#730).
+            if env.ledger().sequence() >= data.expiration_ledger {
                 0
             } else {
                 data.amount
@@ -518,7 +522,8 @@ pub fn check_allowance_expired(env: &Env, owner: &Address, spender: &Address) ->
         .get::<TokenDataKey, AllowanceData>(&data_key)
     {
         Some(data) => {
-            let is_expired = env.ledger().sequence() > data.expiration_ledger;
+            // Expiration is exclusive, matching get_allowance (#730).
+            let is_expired = env.ledger().sequence() >= data.expiration_ledger;
             if is_expired {
                 env.storage().temporary().remove(&data_key);
             }
@@ -1080,6 +1085,24 @@ pub fn set_vesting_claimed(env: &Env, beneficiary: &Address, claimed: i128) {
     let key = TokenDataKey::VestingClaimed(beneficiary.clone());
     let is_new = !env.storage().persistent().has(&key);
     env.storage().persistent().set(&key, &claimed);
+    if is_new {
+        track_entry_created(env);
+    }
+}
+
+/// Get the total unclaimed vesting tokens reserved against max supply (#729).
+pub fn get_vesting_reserved(env: &Env) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&TokenDataKey::VestingReserved)
+        .unwrap_or(0)
+}
+
+/// Set the total unclaimed vesting tokens reserved against max supply (#729).
+pub fn set_vesting_reserved(env: &Env, reserved: i128) {
+    let key = TokenDataKey::VestingReserved;
+    let is_new = !env.storage().persistent().has(&key);
+    env.storage().persistent().set(&key, &reserved);
     if is_new {
         track_entry_created(env);
     }
