@@ -170,6 +170,12 @@ pub fn mint_credential(
 
     // Store the course-credential mapping to prevent duplicates
     crate::metadata::write_entry(env, &dup_key, &credential_id);
+    // A fresh credential supersedes any earlier revocation for this pair, so
+    // the certificate revocation guard (#741) no longer applies to it.
+    crate::metadata::remove_entry(
+        env,
+        &CredentialDataKey::CourseRevoked(to.clone(), course_id.clone()),
+    );
 
     // Index credentials by course for reverse lookup (#105)
     let mut course_creds: soroban_sdk::Vec<u64> = env
