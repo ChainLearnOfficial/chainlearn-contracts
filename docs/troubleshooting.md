@@ -162,6 +162,75 @@ PR's gas benchmark CI check regresses, re-run `estimate-gas.sh` locally with
 and without the change on the same machine to isolate which operation moved
 and by how much, rather than disputing the absolute instruction count, which
 varies slightly between Soroban host versions.
+
+## High WASM size
+
+### Measuring WASM size
+
+Run `./scripts/measure-size.sh` to build the release WASM for all three
+contracts and print the raw size next to the optimized size (the one that is
+actually deployed, via `scripts/optimize-wasm.sh`). CI enforces the optimized
+size against a budget with `./scripts/measure-size.sh --fail`; see
+[WASM size budget](wasm-size-budget.md) for how that budget is set and
+changed, and [WASM size audit](wasm-size-audit.md) for a worked breakdown of
+where each contract's bytes currently go, section by section.
+
+If you only need one contract's number, build it directly and check the file
+size:
+
+```bash
+cargo build --release --target wasm32-unknown-unknown -p <contract_name>
+ls -la target/wasm32-unknown-unknown/release/<contract_name>.wasm
+```
+
+### Common causes of a size increase
+
+- **New public function or type with doc comments.** `#[contractimpl]` and
+  `#[contracttype]` copy every `///` doc comment on public items, arguments,
+  fields, and enum variants into the contract's `contractspecv0` section
+  verbatim. A thorough doc comment on a new public function can add hundreds
+  of bytes; the audit above found doc comments alone responsible for 37-46%
+  of one contract's optimized size. Keep public-facing doc comments
+  informative but not exhaustive, and put implementation detail in `//`
+  comments (which are not copied into the binary) instead of `///`.
+- **An added dependency pulls in code that is not dead-code-eliminated.**
+  `cargo tree -p <contract_name>` shows the dependency graph; a new crate
+  (even a small one) can add a non-trivial `code` section if it is not purely
+  generic/const code the optimizer can inline away. Prefer a dependency
+  already used elsewhere in the workspace over adding a new one for the same
+  job.
+- **Debug symbols or unstripped builds.** The release profile already sets
+  `strip = "symbols"`, `opt-level = "z"`, `lto = true`, and
+  `codegen-units = 1`; if a size regression does not reproduce on a clean
+  release build, check whether the binary you measured came from a debug
+  build or a release profile that was locally overridden.
+- **Large constant data or string literals.** Long `String`/`Bytes` literals,
+  especially ones duplicated across functions, land in the `data` section.
+  Deduplicate repeated literals into a single `const` where the SDK permits
+  it.
+
+### Optimization techniques
+
+1. Run `scripts/optimize-wasm.sh`, which invokes `stellar contract optimize`
+   (the same pass used before deployment); this alone typically cuts
+   15-25% off the raw build via dead-code elimination and WASM-level
+   optimization.
+2. Build with `STRIP_SPEC_DOCS=1` to additionally strip doc comments from the
+   contract spec. This is the largest single win on contracts with thorough
+   doc comments (see the per-contract percentages in
+   [WASM size audit](wasm-size-audit.md)), but it also removes the
+   human-readable spec that tools like block explorers show for the
+   contract's functions, so weigh that trade-off before enabling it for a
+   production deployment.
+3. Re-check `cargo tree -p <contract_name>` after adding a dependency, and
+   prefer `no_std`-friendly or already-vendored crates over ones that pull in
+   `std`-heavy transitive dependencies the contract does not otherwise need.
+4. If a single function dominates the `code` section (see the "largest
+   functions" table in [WASM size audit](wasm-size-audit.md)), look for
+   monomorphization: a generic function instantiated for several concrete
+   types compiles once per type. Consolidating to a shared non-generic helper
+   can remove duplicate code the optimizer cannot merge on its own.
+
 ## Dependency and supply-chain checks
 
 CI runs `cargo audit` and `cargo deny check all` (licenses, advisories, bans,
