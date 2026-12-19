@@ -104,10 +104,11 @@ pub fn credential_revoked_with_reason(
 /// Topics: ["credential_renewed", credential_id] — indexed by the credential
 /// so "what happened to credential N" is one topic filter across the whole
 /// credential lifecycle.
-/// Data: (new_expiry,)
-pub fn credential_renewed(env: &Env, credential_id: u64, new_expiry: u32) {
+/// Data: (admin, new_expiry). The acting admin is included so the audit trail
+/// records who extended a credential, as `credential_revoked` already does (#747).
+pub fn credential_renewed(env: &Env, admin: &Address, credential_id: u64, new_expiry: u32) {
     let topics = (Symbol::new(env, "credential_renewed"), credential_id);
-    env.events().publish(topics, (new_expiry,));
+    env.events().publish(topics, (admin.clone(), new_expiry));
 }
 
 /// Emitted when a credential's metadata URI is replaced (#243).
@@ -115,9 +116,10 @@ pub fn credential_renewed(env: &Env, credential_id: u64, new_expiry: u32) {
 /// Topics: ["credential_metadata_updated", credential_id] — same credential
 /// slot as `credential_renewed`, so the lifecycle of one credential can be
 /// traced with a single topic filter.
-/// Data: (new_metadata_uri,)
+/// Data: (admin, new_metadata_uri). The acting admin is included (#747).
 pub fn credential_metadata_updated(
     env: &Env,
+    admin: &Address,
     credential_id: u64,
     new_metadata_uri: &soroban_sdk::String,
 ) {
@@ -125,16 +127,19 @@ pub fn credential_metadata_updated(
         Symbol::new(env, "credential_metadata_updated"),
         credential_id,
     );
-    env.events().publish(topics, (new_metadata_uri.clone(),));
+    env.events()
+        .publish(topics, (admin.clone(), new_metadata_uri.clone()));
 }
 
 /// Emitted when display properties are set for a credential (#244).
 ///
 /// Topics: ["credential_display_set", credential_id] — indexed by the
 /// credential for the same cross-event correlation as above.
-/// Data: (image_url, description, issuer_name)
+/// Data: (admin, image_url, description, issuer_name). The acting admin is
+/// included (#747).
 pub fn credential_display_set(
     env: &Env,
+    admin: &Address,
     credential_id: u64,
     image_url: &Option<Symbol>,
     description: &Option<Symbol>,
@@ -144,6 +149,7 @@ pub fn credential_display_set(
     env.events().publish(
         topics,
         (
+            admin.clone(),
             image_url.clone(),
             description.clone(),
             issuer_name.clone(),
