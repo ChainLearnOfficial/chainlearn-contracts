@@ -1127,4 +1127,53 @@ mod credential_nft_events {
         let data_expiry: u32 = data_vec.get(0).unwrap().into_val(&env);
         assert_eq!(data_expiry, 5_000);
     }
+
+    #[test]
+    fn test_pause_emits_paused_event() {
+        let env = Env::default();
+        let (admin, contract_id, _tracker_id) = setup(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        client.pause(&admin);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "paused"),).into_val(&env),
+                    (admin.clone(), env.ledger().timestamp()).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_unpause_emits_unpaused_event() {
+        let env = Env::default();
+        let (admin, contract_id, _tracker_id) = setup(&env);
+        let client = CredentialNftClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        client.pause(&admin);
+
+        client.unpause(&admin);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "unpaused"),).into_val(&env),
+                    (admin.clone(), env.ledger().timestamp()).into_val(&env),
+                )
+            ]
+        );
+    }
 }
