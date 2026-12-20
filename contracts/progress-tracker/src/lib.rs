@@ -1668,6 +1668,10 @@ impl ProgressTracker {
             .get(&ProgressTrackerDataKey::Course(course_id.clone()))
             .expect("course not found");
 
+        if new_version <= course.version {
+            panic!("new course version must be greater than current version");
+        }
+
         course.version = new_version;
         course.updated_at = env.ledger().timestamp();
         types::write_entry(
@@ -5639,6 +5643,20 @@ mod tests {
     }
 
     #[test]
+    fn test_update_course_version_rejects_noop_and_downgrade() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let course_id = create_test_course(&env, &client);
+        let current = client.get_course(&course_id).version;
+
+        assert!(client.try_update_course_version(&course_id, &current).is_err());
+        assert!(client.try_update_course_version(&course_id, &(current - 1)).is_err());
+        assert_eq!(client.get_course(&course_id).version, current);
+    }
+
+    #[test]
     fn test_update_course_version_multiple_increments_accumulate() {
         let env = Env::default();
         let (admin, contract_id) = setup_contract(&env);
@@ -5736,7 +5754,6 @@ mod tests {
         assert_eq!(export.quizzes_submitted, 2);
         assert_eq!(export.quiz_scores.len(), 2);
     }
-}
 
     // ── Issue #551: RBAC role enforcement ──────────────────────────────
 
