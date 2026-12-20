@@ -222,6 +222,8 @@ pub enum ProgressTrackerDataKey {
     Paused,
     /// Every course a learner has enrolled in, in enrollment order (#232).
     LearnerCourses(Address),
+    /// Running count of courses for which this learner became credential-eligible.
+    LearnerCoursesCompleted(Address),
     /// On-chain upgrade counter, set to `0` on `initialize()` and bumped by
     /// whatever upgrade mechanism the contract adopts (#219).
     Version,

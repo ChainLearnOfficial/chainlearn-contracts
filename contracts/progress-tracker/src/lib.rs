@@ -62,6 +62,9 @@ pub enum ContractError {
 #[contract]
 pub struct ProgressTracker;
 
+/// Keep the per-learner course index bounded because Soroban stores it as one Vec.
+const MAX_LEARNER_COURSES: u32 = 1_000;
+
 #[contractimpl]
 impl ProgressTracker {
     /// Initialize the progress tracker with an admin.
@@ -373,6 +376,9 @@ impl ProgressTracker {
             .persistent()
             .get(&courses_key)
             .unwrap_or_else(|| Vec::new(&env));
+        if courses.len() >= MAX_LEARNER_COURSES {
+            panic!("learner course limit reached");
+        }
         courses.push_back(course_id.clone());
         types::write_entry(&env, &courses_key, &courses);
 
@@ -600,8 +606,19 @@ impl ProgressTracker {
             Some(course_id.clone()),
         );
 
-        let stats = Self::get_learner_stats(env.clone(), learner.clone());
-        if stats.courses_completed >= 5 {
+        let completed_key = ProgressTrackerDataKey::LearnerCoursesCompleted(learner.clone());
+        // Seed once for learners who had eligible courses before this counter
+        // existed. This legacy backfill is bounded by MAX_LEARNER_COURSES.
+        let prior_completed = env
+            .storage()
+            .persistent()
+            .get(&completed_key)
+            .unwrap_or_else(|| {
+                Self::get_learner_stats(env.clone(), learner.clone()).courses_completed
+            });
+        let completed = prior_completed + 1;
+        types::write_entry(env, &completed_key, &completed);
+        if completed >= 5 {
             Self::earn_achievement(env, learner, AchievementType::CourseMaster, None);
         }
     }
@@ -1826,6 +1843,8 @@ impl ProgressTracker {
     /// Get every course a learner has enrolled in, in enrollment order (#232).
     ///
     /// Returns an empty list for a learner who has never enrolled in anything.
+    /// The index is capped at [`MAX_LEARNER_COURSES`] enrollments per learner;
+    /// clients can fetch the complete bounded list in one call.
     ///
     /// # Arguments
     /// * `learner` - The learner address
@@ -1841,8 +1860,9 @@ impl ProgressTracker {
     /// Dashboards need totals -- courses enrolled, courses completed, average
     /// score, and potential reward value -- that otherwise require one
     /// `get_progress` call per course. This walks the learner's course index once and returns
-    /// everything in a single [`LearnerStats`], so no pagination or repeated
-    /// round trips are needed.
+    /// everything in a single [`LearnerStats`]. The underlying course index is
+    /// capped at [`MAX_LEARNER_COURSES`] enrollments per learner, so this getter
+    /// has a documented finite upper bound and does not require pagination.
     ///
     /// A learner who has never enrolled gets an all-zero result rather than a
     /// panic, so callers can render a new learner without a special case.
@@ -1873,14 +1893,12 @@ impl ProgressTracker {
         let mut total_quiz_score = 0u64;
 
         for course_id in courses.iter() {
-            let progress: ProgressInfo = env
-                .storage()
-                .persistent()
-                .get(&ProgressTrackerDataKey::Progress(
-                    learner.clone(),
-                    course_id.clone(),
-                ))
-                .expect("not enrolled");
+            let Some(progress) = env.storage().persistent().get::<_, ProgressInfo>(
+                &ProgressTrackerDataKey::Progress(learner.clone(), course_id.clone()),
+            ) else {
+                // Progress entries can expire independently of the course index.
+                continue;
+            };
 
             if progress.eligible_for_credential {
                 courses_completed += 1;
@@ -4125,6 +4143,59 @@ mod tests {
     }
 
     #[test]
+    fn test_many_enrollments_complete_with_missing_progress_entry() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let learner = Address::generate(&env);
+        let mut course_ids = Vec::new(&env);
+
+        let course_names = [
+            "course_0",
+            "course_1",
+            "course_2",
+            "course_3",
+            "course_4",
+            "course_5",
+            "course_6",
+            "course_7",
+            "course_8",
+            "course_9",
+            "course_10",
+            "course_11",
+        ];
+        for name in course_names.iter() {
+            let course_id = Symbol::new(&env, name);
+            let module_id = Symbol::new(&env, "only_module");
+            let modules = soroban_sdk::vec![&env, module_id.clone()];
+            client.create_course(&course_id, &1, &0, &modules, &Vec::new(&env));
+            client.enroll(&learner, &course_id);
+            course_ids.push_back(course_id);
+        }
+
+        let missing_course = course_ids.get(0).unwrap();
+        env.as_contract(&contract_id, || {
+            env.storage()
+                .persistent()
+                .remove(&ProgressTrackerDataKey::Progress(
+                    learner.clone(),
+                    missing_course.clone(),
+                ));
+        });
+
+        let completing_course = course_ids.get(11).unwrap();
+        client.complete_module(
+            &learner,
+            &completing_course,
+            &Symbol::new(&env, "only_module"),
+        );
+        let stats = client.get_learner_stats(&learner);
+        assert_eq!(stats.courses_enrolled, 12);
+        assert_eq!(stats.courses_completed, 1);
+    }
+
+    #[test]
     fn test_learner_stats_for_learner_with_no_enrollments() {
         let env = Env::default();
         let (admin, contract_id) = setup_contract(&env);
@@ -5684,7 +5755,12 @@ mod tests {
             let quizzes = soroban_sdk::vec![&env, Symbol::new(&env, "q1")];
             client.create_course(&cid, &mods, &quizzes);
             client.enroll(&learner, &cid);
-            client.submit_quiz_score(&learner, &cid, &Symbol::new(&env, "q1"), &(if i == 0 { 81 } else { 80 }));
+            client.submit_quiz_score(
+                &learner,
+                &cid,
+                &Symbol::new(&env, "q1"),
+                &(if i == 0 { 81 } else { 80 }),
+            );
         }
         let stats = client.get_learner_stats(&learner);
         assert_eq!(stats.courses_enrolled, 10);
@@ -5697,7 +5773,10 @@ mod tests {
 
         client.enroll(&perfect_learner, &c0);
         client.submit_quiz_score(&perfect_learner, &c0, &Symbol::new(&env, "q1"), &100);
-        assert_eq!(client.get_learner_stats(&perfect_learner).average_score, 100);
+        assert_eq!(
+            client.get_learner_stats(&perfect_learner).average_score,
+            100
+        );
     }
 
     #[test]
@@ -5736,7 +5815,6 @@ mod tests {
         assert_eq!(export.quizzes_submitted, 2);
         assert_eq!(export.quiz_scores.len(), 2);
     }
-}
 
     // ── Issue #551: RBAC role enforcement ──────────────────────────────
 
@@ -6285,10 +6363,12 @@ mod tests {
                 env.storage()
                     .persistent()
                     .get_ttl(&ProgressTrackerDataKey::Course(course_id.clone())),
-                env.storage().persistent().get_ttl(&ProgressTrackerDataKey::Progress(
-                    learner.clone(),
-                    course_id.clone(),
-                )),
+                env.storage()
+                    .persistent()
+                    .get_ttl(&ProgressTrackerDataKey::Progress(
+                        learner.clone(),
+                        course_id.clone(),
+                    )),
             )
         });
         assert!(course_ttl >= chainlearn_shared::PERSISTENT_TTL_THRESHOLD);
@@ -6348,7 +6428,13 @@ mod tests {
 
         // One over the cap is rejected.
         assert!(client
-            .try_create_course(&Symbol::new(&env, "big"), &1, &(cap + 1), &modules, &quizzes)
+            .try_create_course(
+                &Symbol::new(&env, "big"),
+                &1,
+                &(cap + 1),
+                &modules,
+                &quizzes
+            )
             .is_err());
 
         // Exactly at the cap succeeds.
@@ -6357,7 +6443,10 @@ mod tests {
             at_cap.push_back(Symbol::new(&env, QUIZ_NAMES[i as usize]));
         }
         client.create_course(&Symbol::new(&env, "ok"), &1, &cap, &modules, &at_cap);
-        assert_eq!(client.get_course(&Symbol::new(&env, "ok")).total_quizzes, cap);
+        assert_eq!(
+            client.get_course(&Symbol::new(&env, "ok")).total_quizzes,
+            cap
+        );
     }
 
     const QUIZ_NAMES: [&str; 65] = [
@@ -6408,7 +6497,11 @@ mod tests {
         let client = ProgressTrackerClient::new(&env, &contract_id);
         env.mock_all_auths();
         let ids = make_courses(&env, &client, 3);
-        let (a, b, c) = (ids.get(0).unwrap(), ids.get(1).unwrap(), ids.get(2).unwrap());
+        let (a, b, c) = (
+            ids.get(0).unwrap(),
+            ids.get(1).unwrap(),
+            ids.get(2).unwrap(),
+        );
 
         client.set_prerequisites(&a, &prereqs(&env, &[b.clone()]));
         client.set_prerequisites(&b, &prereqs(&env, &[c.clone()]));
