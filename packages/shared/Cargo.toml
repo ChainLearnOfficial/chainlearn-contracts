@@ -2,6 +2,7 @@
 name = "chainlearn-shared"
 version = "0.1.0"
 edition = "2021"
+rust-version.workspace = true
 description = "Shared types and utilities for ChainLearn contracts"
 publish = false
 license.workspace = true
