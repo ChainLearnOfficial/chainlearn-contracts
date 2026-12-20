@@ -2259,6 +2259,10 @@ impl ProgressTracker {
         Self::require_not_paused(&env);
         learner.require_auth();
 
+        if delegate == learner || delegate == chainlearn_shared::zero_address(&env) {
+            panic!("delegate must be a nonzero address different from learner");
+        }
+
         types::write_entry(
             &env,
             &ProgressTrackerDataKey::DelegatedTo(learner.clone()),
@@ -5062,6 +5066,21 @@ mod tests {
         // direct path above.
         client.retake_quiz_for(&delegate, &learner, &course_id, &quiz_1, &90);
         assert_eq!(client.get_quiz_score(&learner, &course_id, &quiz_1), 90);
+    }
+
+    #[test]
+    fn test_delegate_progress_rejects_zero_and_self() {
+        let env = Env::default();
+        let (_admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let learner = Address::generate(&env);
+
+        assert!(client
+            .try_delegate_progress(&learner, &chainlearn_shared::zero_address(&env))
+            .is_err());
+        assert!(client.try_delegate_progress(&learner, &learner).is_err());
+        assert_eq!(client.delegated_to(&learner), None);
     }
 
     #[test]
