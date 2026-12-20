@@ -1,8 +1,39 @@
+# Rust build output
 /target
+
+# Test artifacts
 test_snapshots/
 .mimo/
 *.mimo
 mimo/
+
+# Coverage output (scripts/coverage.sh writes these to the repo root)
 /coverage/
-deployments-*.prev.json
+/tarpaulin-report.html
+/cobertura.xml
+/lcov.info
+
+# Local deployment state. Deployment records are deliberately untracked:
+# the authoritative record of a CI deploy is the workflow artifact / release
+# asset (see docs/deployment-guide.md). Backups follow the
+# deployments-<network>.backup.<ts>.json convention from docs/upgrade-guide.md,
+# and deploy.sh's resume support writes .deploy-partial-<network>.json.
+/deployments-*.json
+/deployments-*.backup*.json
+/.deploy-partial-*.json
+
+# WASM fetched from the chain by scripts/verify.sh
+/fetched_*.wasm
+
+# CI deploy logs
+/initialize-output.log
+
+# Workflow-managed worktrees
 .worktrees/
+
+# Local secret files — never commit keys
+.env
+.env.*
+!.env.example
+# Thresholds config is tracked, not a secret
+!scripts/gas-thresholds.env

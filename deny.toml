@@ -8,10 +8,13 @@ targets = [
 version = 2
 yanked = "deny"
 ignore = [
-    # paste is unmaintained but pulled in transitively via soroban-sdk's
-    # wasm interpreter (soroban-wasmi -> wasmi_core); no safe upgrade
-    # exists upstream and we don't control this dependency directly.
-    "RUSTSEC-2024-0436",
+    # paste is unmaintained; pulled transitively via soroban-sdk's wasm
+    # interpreter (soroban-wasmi -> wasmi_core). No patched release exists
+    # upstream and we don't control this dependency directly. Expiry forces
+    # a re-review at the next soroban SDK upgrade window: if the SDK has
+    # dropped wasmi/paste by then, remove this ignore; otherwise move the
+    # date forward with a fresh justification.
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; transitive dep of soroban-wasmi (wasmi_core) inside the pinned soroban 21 SDK, no patched release exists", expiry = "2027-06-30" },
 ]
 
 [licenses]
@@ -35,11 +38,39 @@ confidence-threshold = 0.8
 ignore = true
 
 [bans]
-multiple-versions = "warn"
+# Duplicates must fail CI. Every skip below is a temporary, documented
+# exception tied to an upstream pin; when cargo-deny warns that a skip no
+# longer matches anything in the graph, delete it. The full dedup path is a
+# soroban SDK upgrade past 21.x (stellar-xdr base64, darling, syn) plus a
+# serde_with release that stops resolving both schemars majors and the
+# legacy indexmap 1 line.
+multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = []
-skip = []
+skip = [
+    # stellar-xdr 21.x and soroban-spec 21.x still require base64 0.13;
+    # serde_with 3.x is already on 0.22. Deduped once stellar-xdr moves.
+    { crate = "base64@0.13.1", reason = "pinned by stellar-xdr/soroban-spec 21.x inside the soroban SDK" },
+    # soroban-sdk-macros 21.x resolves darling 0.20 (and its darling_core /
+    # darling_macro 0.20.11 pair) while serde_with_macros 3.x uses darling
+    # 0.23. All three 0.20.11 nodes must be skipped to clear the duplicates.
+    { crate = "darling@0.20.11", reason = "soroban-sdk-macros 21.x pins darling 0.20; serde_with uses 0.23" },
+    { crate = "darling_core@0.20.11", reason = "companion of the darling 0.20 pin from soroban-sdk-macros" },
+    { crate = "darling_macro@0.20.11", reason = "companion of the darling 0.20 pin from soroban-sdk-macros" },
+    # hashbrown 0.11.2 only exists as the dependency of indexmap 1.8.2.
+    { crate = "hashbrown@0.11.2", reason = "only reachable via the legacy indexmap 1.8.2 line below" },
+    # serde_with 3.x resolves both indexmap majors at once; indexmap 2.14 is
+    # also used by wasmparser. Upstream must drop the indexmap 1 requirement.
+    { crate = "indexmap@1.8.2", reason = "serde_with 3.x legacy pin alongside its indexmap 2 usage" },
+    # serde_with 3.x resolves both schemars majors under its schemars
+    # feature; the SDK-side schemars 1.2.1 line stays covered by checks.
+    { crate = "schemars@0.9.0", reason = "serde_with 3.x resolves schemars 0.9 and 1.x simultaneously" },
+    # serde_derive and ref-cast-impl build on syn 3 while every soroban 21
+    # macro crate still builds on syn 2; skipping the minority syn 3 node
+    # keeps the widely used syn 2 path under duplicate detection.
+    { crate = "syn@3.0.3", reason = "serde_derive/ref-cast-impl moved to syn 3; soroban 21 macros still pin syn 2" },
+]
 skip-tree = []
 
 [sources]

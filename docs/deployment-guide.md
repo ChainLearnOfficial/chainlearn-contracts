@@ -157,6 +157,27 @@ After initialization, verify the deployment:
    ```
 3. **Cross-Contract Verification**: Ensure that the `learn-token` and `credential-nft` contracts return the correct `progress-tracker` ID.
 
+## CI Deployment Record
+
+Tag deployments run through the `Deploy Contracts` workflow (`.github/workflows/deploy.yml`). After a run, the deployed contract IDs are recoverable without re-querying the chain from three places:
+
+1. **Workflow artifact**: each run uploads `deployments-<network>.json` as an artifact named `deployments-<network>`. Download it from the run's summary page.
+2. **Release asset**: the same file is attached to the GitHub release for the deployed tag.
+3. **Step summary**: the deploy job's summary lists every contract ID and the full JSON record.
+
+Concurrent tag deployments are serialized by the workflow's `deploy-${{ github.ref }}` concurrency group, so two runs for the same tag cannot interleave their deployments.
+
+Local deployment state (`deployments-<network>.json` written by `scripts/deploy.sh`, its `.backup.` files, and `.env` secret files) is untracked by design — see `.gitignore`. For CI deploys, treat the workflow artifact and release asset as the source of truth for contract IDs.
+
+## Deployment Environment Controls
+
+CI deploys run in a protected GitHub environment named `testnet` (see `environment: testnet` on the deploy job in `.github/workflows/deploy.yml`). Repository admins are expected to configure that environment with:
+
+1. **Required reviewers**: at least one approval before any deploy job that consumes the deploy secrets may start.
+2. **Environment-scoped secrets**: `SOROBAN_RPC_URL`, `SOROBAN_NETWORK_PASSPHRASE`, and `STELLAR_SECRET_KEY` should be defined on the `testnet` environment rather than at the repository level, so they are only exposed to deploy runs after the approval gate.
+
+The deploy workflow also installs the Soroban CLI at the version pinned in the `SOROBAN_CLI_VERSION` workflow variable (`21.0.0`), matching the install commands documented in `CONTRIBUTING.md` and `docs/upgrade-guide.md`. Bump the CLI by updating all three places together.
+
 ## Troubleshooting
 
 - **RPC Reachability Error**: Ensure the network RPC URL is correct and your internet connection is stable.
