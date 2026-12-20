@@ -59,6 +59,10 @@ pub enum ContractError {
 /// Every configuration and upgrade entry point shares one predicate: the
 /// primary admin key. Granted roles only delegate the operational
 /// capabilities above (pausing and grading), never configuration or upgrades.
+///
+/// Pause exemptions: `revoke_role` and `upgrade` remain callable while paused
+/// for emergency remediation. Role grants and ordinary state-changing entry
+/// points remain blocked until unpause.
 #[contract]
 pub struct ProgressTracker;
 
@@ -2641,7 +2645,7 @@ impl ProgressTracker {
     /// * `caller` - The admin performing the upgrade (must authorize)
     /// * `new_wasm_hash` - Hash of the already-uploaded wasm to install
     pub fn upgrade(env: Env, caller: Address, new_wasm_hash: BytesN<32>) {
-        Self::require_not_paused(&env);
+        // Emergency upgrades remain available while paused.
         Self::require_primary_admin(&env, &caller);
 
         env.deployer()
@@ -2680,7 +2684,7 @@ impl ProgressTracker {
     /// * `address` - The address to lose the role
     /// * `role` - The role to revoke
     pub fn revoke_role(env: Env, caller: Address, address: Address, role: types::AdminRole) {
-        Self::require_not_paused(&env);
+        // Role revocation remains available while paused for incident response.
         Self::require_primary_admin(&env, &caller);
         types::revoke_role(&env, &address, &role);
         events::role_revoked(&env, &address, &role);
@@ -5793,6 +5797,21 @@ mod tests {
 
         client.revoke_role(&admin, &pauser, &AdminRole::Pauser);
         assert!(!client.has_role(&pauser, &AdminRole::Pauser));
+    }
+
+    #[test]
+    fn test_revoke_pauser_role_while_paused_removes_unpause_capability() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let pauser = Address::generate(&env);
+        client.grant_role(&admin, &pauser, &AdminRole::Pauser);
+        client.pause(&pauser);
+
+        client.revoke_role(&admin, &pauser, &AdminRole::Pauser);
+        assert!(!client.has_role(&pauser, &AdminRole::Pauser));
+        assert!(client.try_unpause(&pauser).is_err());
     }
 
     #[test]
